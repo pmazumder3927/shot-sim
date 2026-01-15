@@ -61,9 +61,10 @@ python interactive_viz.py
 | W/S | Move forward/backward |
 | A/D | Strafe left/right |
 | Q/E | Rotate heading |
-| Arrow keys | Set robot velocity (for shoot-on-move) |
+| I/K | Increase/decrease forward velocity |
+| J/L | Increase/decrease strafe velocity |
 | 0 | Zero velocity |
-| 1/2 | Move target closer/farther |
+| -/= | Move target closer/farther |
 | R | Reset position |
 | T | Toggle trajectory trails |
 | Space | Pause |

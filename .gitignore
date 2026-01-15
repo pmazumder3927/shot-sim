@@ -39,6 +39,8 @@ output/
 *.png
 *.csv
 shot_data.json
+robot_config.json
+calibrated_params.json
 
 # Jupyter
 .ipynb_checkpoints/

@@ -1,241 +1,52 @@
 #!/usr/bin/env python3
 """
-Dual Turret Shot Optimizer for FRC 2026
+Calibration CLI for shot-sim.
 
-A physics-based shot optimization system for robots with two turrets.
-Ensures trajectories don't cross and both hit the target on the descending arc.
+Main commands:
+  - Record calibration data (guided sweep by default)
+  - Fit physics parameters to recorded data
 
-WORKFLOW:
-=========
-
-1. SIMULATION & DEVELOPMENT (this Python code)
-   - Model your robot's dual turret geometry
-   - Tune physics parameters (drag, Magnus effect) using calibration
-   - Visualize trajectories and validate non-crossing constraint
-   - Generate lookup tables for robot code
-
-2. CALIBRATION (match simulation to real robot)
-   - Collect real shot data from your robot
-   - Run calibration to fit physics parameters
-   - Validate model accuracy
-
-3. EXPORT (for robot code)
-   - Generate lookup tables (JSON, CSV)
-   - Generate Java code for WPILib InterpolatingTreeMap
-   - Copy generated code to your robot project
-
-4. ROBOT CODE (you write in Java)
-   - Use generated lookup tables for shot parameters
-   - Apply velocity compensation for shoot-on-move
-   - Port key math functions if needed for real-time adjustment
-
-
-USAGE:
-======
-
-# Quick demo
-python main.py --demo
-
-# Generate lookup tables
-python main.py --generate-tables
-
-# Run calibration (requires data file)
-python main.py --calibrate shot_data.json
-
-# Record calibration data interactively
-python main.py --record-data shot_data.json
-
-# Interactive mode
-python main.py --interactive
+Files:
+  - robot_config.json (optional, ignored by git): robot limits + sweep ranges
+  - robot_config.example.json: starter template to copy
+  - shot_data.json (ignored by git): recorded shots for calibration
+  - calibrated_params.json: output of calibration fit
 """
 
+from __future__ import annotations
+
 import argparse
-import numpy as np
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
-# Import all modules
-from physics import ProjectileParams, Trajectory, compute_launch_velocity
-from physics_advanced import (
-    AdvancedProjectileParams, FlywheelConfig, AdvancedTrajectory,
-    compute_trajectory_with_flywheel, estimate_flywheel_spin
-)
-from turret import DualTurretRobot, INCHES_TO_METERS
-from optimizer import (
-    ShotOptimizer, MovingShotOptimizer, OptimizationConfig,
-    DualShotSolution, quick_shot_solution
-)
-from visualization import visualize_solution, TrajectoryVisualizer
+import numpy as np
+
 from calibration import (
-    Calibrator, CalibrationParams, ShotDataPoint,
-    load_calibration_data, save_calibration_data,
-    save_calibration_params, load_calibration_params,
-    MEASUREMENT_GROUND_IMPACT, MEASUREMENT_TARGET_POINT, MEASUREMENT_TARGET_PLANE
+    Calibrator,
+    CalibrationParams,
+    ShotDataPoint,
+    load_calibration_data,
+    load_calibration_params,
+    save_calibration_data,
+    save_calibration_params,
+    MEASUREMENT_GROUND_IMPACT,
+    MEASUREMENT_TARGET_PLANE,
+    MEASUREMENT_TARGET_POINT,
 )
-from robot_config import load_robot_config_optional, RobotCalibrationConfig
-from lookup_tables import (
-    LookupTableGenerator, TableExporter, generate_all_tables
-)
-from simulation import (
-    SimulationRunner, StationaryMediumShot, MovingDiagonalShot,
-    optimize_shot, demo
-)
+from robot_config import RobotCalibrationConfig, load_robot_config_optional
 
 
-# ============================================================================
-# Configuration - EDIT THESE FOR YOUR ROBOT
-# ============================================================================
-
-# Target position (adjust for 2026 game)
-# Target height: 72 inches = 1.83 m
-TARGET_HEIGHT = 72 * INCHES_TO_METERS  # 1.83 m
-TARGET_POSITION = np.array([8.23, 4.115, TARGET_HEIGHT])  # x, y, z in meters
-
-# Robot configuration
-TURRET_SEPARATION_INCHES = 20.0  # Distance between turrets
-SHOOTER_HEIGHT = 0.5  # Height of shooters above ground (meters)
-
-# Projectile (game piece) properties - 2026 game piece
-# Ball diameter: 5.9 inches
-GAME_PIECE_DIAMETER_INCHES = 5.9
-GAME_PIECE_DIAMETER = GAME_PIECE_DIAMETER_INCHES * INCHES_TO_METERS  # 0.15 m
-GAME_PIECE_RADIUS = GAME_PIECE_DIAMETER / 2  # 0.075 m
-GAME_PIECE_MASS = 0.235  # kg (adjust when actual mass is known)
-
-# Flywheel configuration
-FLYWHEEL_WHEEL_RADIUS = 0.051  # meters (2 inch radius)
-SPIN_TRANSFER_RATIO = 0.4  # Ball spin / flywheel surface speed
+INCHES_TO_METERS = 0.0254
+DEFAULT_TARGET_HEIGHT_M = 72 * INCHES_TO_METERS
 
 
-# ============================================================================
-# Main Functions
-# ============================================================================
-
-def run_demo():
-    """Run a quick demonstration of the optimizer."""
-    print("\n" + "="*70)
-    print("DUAL TURRET SHOT OPTIMIZER - DEMO")
-    print("="*70)
-
-    # Create robot
-    robot = DualTurretRobot(
-        turret_separation=TURRET_SEPARATION_INCHES * INCHES_TO_METERS,
-        shooter_height=SHOOTER_HEIGHT
-    )
-
-    # Scenario 1: Stationary shot at 5m
-    print("\n[1/3] Stationary shot at 5m...")
-    robot.set_state(
-        position=np.array([TARGET_POSITION[0] - 5.0, TARGET_POSITION[1], 0.0]),
-        heading=0.0
-    )
-    solution1 = quick_shot_solution(robot, TARGET_POSITION)
-    print(f"  Valid: {solution1.is_valid}")
-    print(f"  Left:  pitch={np.degrees(solution1.left_shot.pitch):.1f}°, "
-          f"speed={solution1.left_shot.exit_speed:.1f} m/s")
-    print(f"  Right: pitch={np.degrees(solution1.right_shot.pitch):.1f}°, "
-          f"speed={solution1.right_shot.exit_speed:.1f} m/s")
-    print(f"  Min separation: {solution1.min_separation:.3f}m")
-
-    # Scenario 2: Angled shot
-    print("\n[2/3] Angled shot (30° offset)...")
-    angle = np.radians(30)
-    robot.set_state(
-        position=np.array([
-            TARGET_POSITION[0] - 5.0 * np.cos(angle),
-            TARGET_POSITION[1] - 5.0 * np.sin(angle),
-            0.0
-        ]),
-        heading=angle
-    )
-    solution2 = quick_shot_solution(robot, TARGET_POSITION)
-    print(f"  Valid: {solution2.is_valid}")
-    print(f"  Min separation: {solution2.min_separation:.3f}m")
-
-    # Scenario 3: Moving shot
-    print("\n[3/3] Moving shot (1.5 m/s forward, 1.0 m/s lateral)...")
-    robot.set_state(
-        position=np.array([TARGET_POSITION[0] - 5.0, TARGET_POSITION[1], 0.0]),
-        heading=0.0,
-        velocity=np.array([1.5, 1.0, 0.0])
-    )
-    solution3 = quick_shot_solution(robot, TARGET_POSITION, robot_vx=1.5, robot_vy=1.0)
-    print(f"  Valid: {solution3.is_valid}")
-    print(f"  Min separation: {solution3.min_separation:.3f}m")
-
-    # Visualize the moving shot
-    print("\n\nShowing visualization of moving shot...")
-    visualize_solution(solution3, robot, TARGET_POSITION)
-
-    print("\n" + "="*70)
-    print("DEMO COMPLETE")
-    print("="*70)
-
-
-def run_table_generation(output_dir: str = "./output"):
-    """Generate lookup tables for robot code."""
-    print("\n" + "="*70)
-    print("GENERATING LOOKUP TABLES")
-    print("="*70)
-
-    # Check for calibration file
-    cal_params, cal_file = _load_calibration_params_optional()
-    if cal_file is not None:
-        print(f"Loading calibration from {cal_file}")
-    else:
-        print("No calibration file found, using default parameters")
-
-    # Generate tables
-    generate_all_tables(
-        target_position=TARGET_POSITION,
-        output_dir=output_dir,
-        turret_separation_inches=TURRET_SEPARATION_INCHES,
-        shooter_height=SHOOTER_HEIGHT,
-        calibration_params=cal_params
-    )
-
-
-def run_calibration(data_file: str):
-    """Run calibration on shot data."""
-    print("\n" + "="*70)
-    print("RUNNING CALIBRATION")
-    print("="*70)
-
-    # Load data
-    print(f"Loading data from {data_file}...")
-    data = load_calibration_data(data_file)
-    print(f"Loaded {len(data)} shots")
-
-    # Load robot calibration config (optional) for wheel/ball constants and hit tolerance
-    robot_cfg, robot_cfg_path = load_robot_config_optional()
-    if robot_cfg_path is not None:
-        print(f"Loaded robot config from {robot_cfg_path}")
-
-    # Run calibration
-    calibrator = Calibrator(
-        data,
-        wheel_radius=robot_cfg.wheel_radius_m,
-        ball_radius=robot_cfg.ball_radius_m,
-        ball_mass=robot_cfg.ball_mass_kg,
-        hit_tolerance_m=robot_cfg.hit_tolerance_m,
-    )
-    best_params = calibrator.calibrate(method='global', verbose=True)
-
-    # Validate
-    print("\nValidation Results:")
-    validation = calibrator.validate()
-    print(f"  Horizontal RMSE: {validation['rmse_horizontal']:.4f} m")
-    print(f"  Mean Error: {validation['mean_h_error']:.4f} m")
-    print(f"  Max Error: {validation['max_h_error']:.4f} m")
-    if 'hit_within_tolerance_rate' in validation and not np.isnan(validation['hit_within_tolerance_rate']):
-        print(f"  Hit-within-tolerance rate: {100.0 * validation['hit_within_tolerance_rate']:.1f}%")
-
-    # Save
-    save_calibration_params(best_params, "calibrated_params.json")
-
-    # Plot
-    print("\nShowing validation plot...")
-    calibrator.plot_validation()
+@dataclass(frozen=True)
+class SweepSetting:
+    distance_m: float
+    hood_deg: float
+    rpm: float
+    rpm_unclamped: float
 
 
 def _load_calibration_params_optional() -> tuple[CalibrationParams, Path | None]:
@@ -301,7 +112,12 @@ def _exit_velocity_to_rpm(
     cal_params: CalibrationParams,
     wheel_radius_m: float,
 ) -> float:
-    """Invert ShotPredictor's RPM→exit velocity model (approximately linear)."""
+    """
+    Invert ShotPredictor's RPM→exit velocity model.
+
+    ShotPredictor uses:
+      exit_velocity = rpm * (2π/60 * wheel_radius * rpm_to_velocity_ratio * velocity_scale) + velocity_offset
+    """
     mps_per_rpm = (
         (2.0 * np.pi / 60.0)
         * wheel_radius_m
@@ -317,13 +133,13 @@ def _exit_velocity_to_rpm(
 def _build_guided_ground_sweep_plan(
     robot_cfg: RobotCalibrationConfig,
     cal_params: CalibrationParams,
-) -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]:
+) -> tuple[list[SweepSetting], int]:
     """
     Returns:
-        (plan, skipped)
+        (plan, num_failed)
 
-    plan entries are (distance_m, hood_angle_deg, suggested_rpm).
-    skipped entries are (distance_m, hood_angle_deg, suggested_rpm_out_of_range).
+    `rpm` is always clamped to robot limits so you still get a full sweep even if
+    some distances can't be hit exactly at min/max RPM.
     """
     limits = robot_cfg.limits
     sweep = robot_cfg.sweep
@@ -333,12 +149,16 @@ def _build_guided_ground_sweep_plan(
 
     angles = [float(a) for a in sweep.angles_deg] if sweep.angles_deg else []
     if not angles:
-        angles = [limits.min_hood_deg, 0.5 * (limits.min_hood_deg + limits.max_hood_deg), limits.max_hood_deg]
+        angles = [
+            limits.min_hood_deg,
+            0.5 * (limits.min_hood_deg + limits.max_hood_deg),
+            limits.max_hood_deg,
+        ]
     angles = [float(np.clip(a, limits.min_hood_deg, limits.max_hood_deg)) for a in angles]
     angles = sorted({round(a, 3) for a in angles})
 
-    plan: list[tuple[float, float, float]] = []
-    skipped: list[tuple[float, float, float]] = []
+    plan: list[SweepSetting] = []
+    failed = 0
 
     for distance_m in distances:
         for hood_deg in angles:
@@ -348,33 +168,91 @@ def _build_guided_ground_sweep_plan(
                     hood_angle_deg=hood_deg,
                     shooter_height_m=robot_cfg.shooter_height_m,
                 )
-                rpm = _exit_velocity_to_rpm(v, cal_params=cal_params, wheel_radius_m=robot_cfg.wheel_radius_m)
+                rpm_unclamped = _exit_velocity_to_rpm(
+                    v, cal_params=cal_params, wheel_radius_m=robot_cfg.wheel_radius_m
+                )
             except Exception:
+                failed += 1
                 continue
 
-            rpm_rounded = float(np.round(rpm / 10.0) * 10.0)
-            if rpm_rounded < limits.min_rpm or rpm_rounded > limits.max_rpm:
-                skipped.append((distance_m, hood_deg, rpm_rounded))
-            else:
-                plan.append((distance_m, hood_deg, rpm_rounded))
+            rpm_clamped = float(np.clip(rpm_unclamped, limits.min_rpm, limits.max_rpm))
+            rpm_clamped = float(np.round(rpm_clamped / 10.0) * 10.0)
+            plan.append(SweepSetting(
+                distance_m=distance_m,
+                hood_deg=hood_deg,
+                rpm=rpm_clamped,
+                rpm_unclamped=float(rpm_unclamped),
+            ))
 
-    return plan, skipped
+    return plan, failed
 
 
-def run_record_data(data_file: str):
-    """Interactive recorder for calibration data (saves JSON compatible with --calibrate)."""
-    print("\n" + "=" * 70)
-    print("RECORD CALIBRATION DATA")
-    print("=" * 70)
+def init_robot_config(force: bool = False) -> None:
+    """
+    Create `robot_config.json` from `robot_config.example.json` (or defaults).
+    """
+    out_path = Path("robot_config.json")
+    example_path = Path("robot_config.example.json")
+
+    if out_path.exists() and not force:
+        raise SystemExit("robot_config.json already exists (use --force to overwrite)")
+
+    if example_path.exists():
+        out_path.write_text(example_path.read_text())
+        print(f"Wrote {out_path} from {example_path}")
+        return
+
+    RobotCalibrationConfig().save(out_path)
+    print(f"Wrote {out_path} with defaults")
+
+
+def run_calibration(data_file: str, method: str) -> None:
+    """
+    Fit calibration parameters to `shot_data.json` (or any provided data file).
+    Writes `calibrated_params.json`.
+    """
+    data = load_calibration_data(data_file)
+    print(f"Loaded {len(data)} shots from {data_file}")
 
     robot_cfg, robot_cfg_path = load_robot_config_optional()
     if robot_cfg_path is not None:
         print(f"Loaded robot config from {robot_cfg_path}")
+
+    calibrator = Calibrator(
+        data,
+        wheel_radius=robot_cfg.wheel_radius_m,
+        ball_radius=robot_cfg.ball_radius_m,
+        ball_mass=robot_cfg.ball_mass_kg,
+        hit_tolerance_m=robot_cfg.hit_tolerance_m,
+    )
+
+    best_params = calibrator.calibrate(method=method, verbose=True)
+    save_calibration_params(best_params, "calibrated_params.json")
+    print("Saved calibrated params to calibrated_params.json")
+
+    validation = calibrator.validate(best_params)
+    print("\nValidation:")
+    if not np.isnan(validation.get("rmse_horizontal", float("nan"))):
+        print(f"  Horizontal RMSE: {validation['rmse_horizontal']:.4f} m")
+    if not np.isnan(validation.get("rmse_vertical", float("nan"))):
+        print(f"  Vertical RMSE:   {validation['rmse_vertical']:.4f} m")
+    if not np.isnan(validation.get("hit_within_tolerance_rate", float("nan"))):
+        print(f"  Hit-within-tolerance rate: {100.0 * validation['hit_within_tolerance_rate']:.1f}%")
+
+
+def run_record_data(data_file: str) -> None:
+    """
+    Interactive recorder for calibration data (writes JSON compatible with `--calibrate`).
+    Default: guided sweep (ground mark).
+    """
+    robot_cfg, robot_cfg_path = load_robot_config_optional()
+    if robot_cfg_path is not None:
+        print(f"Loaded robot config from {robot_cfg_path}")
     else:
-        print("No robot_config.json found; using defaults (copy robot_config.example.json to robot_config.json to customize)")
+        print("No robot_config.json found; using defaults (run --init-robot-config to create one)")
 
     path = Path(data_file)
-    shots = []
+    shots: list[ShotDataPoint] = []
 
     if path.exists():
         choice = input(f"{data_file} exists. Append/overwrite/quit? [a/o/q] (a): ").strip().lower()
@@ -386,8 +264,7 @@ def run_record_data(data_file: str):
         else:
             return
 
-    style = (input("\nRecording style: guided sweep or manual? [g/m] (g): ").strip() or "g").lower()
-
+    style = (input("Recording style: guided sweep or manual? [g/m] (g): ").strip() or "g").lower()
     if style in ("m", "manual"):
         _run_record_data_manual(path, shots, robot_cfg)
         return
@@ -399,59 +276,83 @@ def _run_record_data_guided_sweep(
     path: Path,
     shots: list[ShotDataPoint],
     robot_cfg: RobotCalibrationConfig,
-):
-    # Guided sweep is optimized for ground-mark calibration.
+) -> None:
     cal_params, cal_file = _load_calibration_params_optional()
     if cal_file is not None:
         print(f"Using {cal_file} to estimate starting RPMs")
     else:
-        print("No calibrated params file found; using defaults to estimate starting RPMs")
+        print("No calibrated_params.json found; using defaults to estimate starting RPMs")
 
-    plan, skipped = _build_guided_ground_sweep_plan(robot_cfg, cal_params)
+    plan, failed = _build_guided_ground_sweep_plan(robot_cfg, cal_params)
     if not plan:
         print("No valid sweep points generated. Check `robot_config.json` limits/sweep settings.")
         return
 
-    total_settings = len(plan)
-    total_shots = total_settings * max(1, int(robot_cfg.sweep.shots_per_setting))
+    shots_per_setting = max(1, int(robot_cfg.sweep.shots_per_setting))
 
-    angles_used = sorted({a for _d, a, _r in plan})
+    existing_counts: dict[tuple[float, float], int] = {}
+    for s in shots:
+        if getattr(s, "measurement_type", "") != MEASUREMENT_GROUND_IMPACT:
+            continue
+        key = (round(float(s.distance_to_target), 3), round(float(s.hood_angle_degrees), 3))
+        existing_counts[key] = existing_counts.get(key, 0) + 1
+
+    total_settings = len(plan)
+    total_shots_needed = total_settings * shots_per_setting
+    already = sum(
+        min(existing_counts.get((s.distance_m, s.hood_deg), 0), shots_per_setting) for s in plan
+    )
+
+    angles_used = sorted({s.hood_deg for s in plan})
     print("\nGuided sweep (ground mark):")
     print(f"  Distances: {robot_cfg.sweep.distance_min_m:.2f}m → {robot_cfg.sweep.distance_max_m:.2f}m "
           f"(step {robot_cfg.sweep.distance_step_m:.2f}m)")
     print(f"  Angles: {', '.join(str(a) for a in angles_used)} (deg)")
-    print(f"  Shots per setting: {robot_cfg.sweep.shots_per_setting}")
-    print(f"  Total settings: {total_settings} | Total shots: {total_shots}")
+    print(f"  Shots per setting: {shots_per_setting}")
+    print(f"  Progress: {already}/{total_shots_needed} shots recorded toward this sweep")
+    if failed:
+        print(f"  Failed to compute starting RPM for {failed} combos (skipped)")
 
-    if skipped:
-        print(f"  Skipped combos (out of RPM range): {len(skipped)}")
-
-    start = input("\nPress Enter to start, or 'q' to quit: ").strip().lower()
+    start = input("\nPress Enter to start/resume, or 'q' to quit: ").strip().lower()
     if start in ("q", "quit", "exit"):
         return
 
-    last_distance = None
-
-    def save():
+    def save() -> None:
         save_calibration_data(shots, str(path))
 
-    def summary():
+    def summary() -> None:
         if not shots:
             print("No shots recorded yet.")
             return
         hit_count = sum(1 for s in shots if s.hit_target)
         print(f"Shots: {len(shots)} | Hits: {hit_count} ({100.0 * hit_count / len(shots):.1f}%)")
 
-    shots_per = max(1, int(robot_cfg.sweep.shots_per_setting))
+    last_distance: float | None = None
 
     print("\nCommands while entering misses: q=quit, u=undo last, p=summary, s=skip setting")
 
-    for idx, (distance_m, hood_deg, suggested_rpm) in enumerate(plan, start=1):
+    for idx, setting in enumerate(plan, start=1):
+        distance_m = setting.distance_m
+        hood_deg = setting.hood_deg
+        suggested_rpm = setting.rpm
+        key = (distance_m, hood_deg)
+        already_here = existing_counts.get(key, 0)
+        remaining = shots_per_setting - already_here
+        if remaining <= 0:
+            continue
+
         if last_distance is None or abs(distance_m - last_distance) > 1e-9:
             print(f"\n--- Move robot to {distance_m:.2f}m and place a tape mark at that distance ---")
             last_distance = distance_m
 
-        print(f"\n[{idx}/{total_settings}] Hood {hood_deg:.1f}°, suggested {suggested_rpm:.0f} RPM")
+        print(f"\n[{idx}/{total_settings}] Hood {hood_deg:.1f}° | need {remaining}/{shots_per_setting} shots")
+        if setting.rpm_unclamped < robot_cfg.limits.min_rpm - 1e-6:
+            print(f"Suggested RPM: {suggested_rpm:.0f} (clamped up from {setting.rpm_unclamped:.0f})")
+        elif setting.rpm_unclamped > robot_cfg.limits.max_rpm + 1e-6:
+            print(f"Suggested RPM: {suggested_rpm:.0f} (clamped down from {setting.rpm_unclamped:.0f})")
+        else:
+            print(f"Suggested RPM: {suggested_rpm:.0f}")
+
         raw_rpm = input("RPM override (Enter to accept): ").strip().lower()
         if raw_rpm in ("q", "quit", "exit"):
             break
@@ -467,8 +368,8 @@ def _run_record_data_guided_sweep(
                 rpm = suggested_rpm
 
         shot_i = 1
-        while shot_i <= shots_per:
-            raw_miss = input(f"  Shot {shot_i}/{shots_per} miss (+long, -short) (e.g. -6in, +0.25m): ").strip()
+        while shot_i <= remaining:
+            raw_miss = input(f"  Shot {shot_i}/{remaining} miss (+long, -short) (e.g. -6in, +0.25m): ").strip()
             cmd = raw_miss.lower()
             if cmd in ("q", "quit", "exit"):
                 return
@@ -476,11 +377,17 @@ def _run_record_data_guided_sweep(
                 break
             if cmd in ("u", "undo"):
                 if shots:
-                    shots.pop()
+                    removed = shots.pop()
                     save()
                     print("Removed last shot.")
-                    if shot_i > 1:
-                        shot_i -= 1
+                    if getattr(removed, "measurement_type", "") == MEASUREMENT_GROUND_IMPACT:
+                        removed_key = (
+                            round(float(removed.distance_to_target), 3),
+                            round(float(removed.hood_angle_degrees), 3),
+                        )
+                        existing_counts[removed_key] = max(0, existing_counts.get(removed_key, 1) - 1)
+                        if removed_key == key and shot_i > 1:
+                            shot_i -= 1
                 else:
                     print("Nothing to undo.")
                 continue
@@ -506,6 +413,7 @@ def _run_record_data_guided_sweep(
                 measurement_type=MEASUREMENT_GROUND_IMPACT,
             ))
             save()
+            existing_counts[key] = existing_counts.get(key, 0) + 1
             print(f"  Saved shot #{len(shots)}")
             shot_i += 1
 
@@ -517,15 +425,15 @@ def _run_record_data_manual(
     path: Path,
     shots: list[ShotDataPoint],
     robot_cfg: RobotCalibrationConfig,
-):
+) -> None:
     print("\nMeasurement modes:")
-    print("  1) Ground mark (recommended): measure first ground impact vs a tape mark distance")
+    print("  1) Ground mark: measure first ground impact vs a tape mark distance")
     print("  2) Target plane: shoot into a net/board at distance, record high/low at that plane")
     print("  3) Target point: record both long/short (at height) and high/low (at distance plane)")
     mode = (input("Mode [1]: ").strip() or "1").lower()
 
     shooter_height = robot_cfg.shooter_height_m
-    target_height = TARGET_HEIGHT
+    target_height = DEFAULT_TARGET_HEIGHT_M
 
     try:
         s = input(f"\nShooter height (m) [{shooter_height:.3f}]: ").strip()
@@ -543,7 +451,7 @@ def _run_record_data_manual(
 
     hit_tolerance_m = robot_cfg.hit_tolerance_m
     try:
-        s = input(f"Hit tolerance radius (e.g. goal opening) in meters [{hit_tolerance_m:.2f}]: ").strip()
+        s = input(f"Hit tolerance radius in meters [{hit_tolerance_m:.2f}]: ").strip()
         if s:
             hit_tolerance_m = float(s)
     except ValueError:
@@ -553,17 +461,17 @@ def _run_record_data_manual(
     last_angle = 45.0
     last_rpm = 4000.0
 
-    def save():
+    def save() -> None:
         save_calibration_data(shots, str(path))
 
-    def summary():
+    def summary() -> None:
         if not shots:
             print("No shots recorded yet.")
             return
         hit_count = sum(1 for s in shots if s.hit_target)
         print(f"Shots: {len(shots)} | Hits: {hit_count} ({100.0 * hit_count / len(shots):.1f}%)")
 
-    print("\nCommands: q=quit, u=undo last, p=print summary")
+    print("\nCommands: q=quit, u=undo last, p=summary")
     while True:
         raw = input(f"\nDistance to mark/target (m) [{last_distance:.2f}]: ").strip()
         cmd = raw.lower()
@@ -653,185 +561,34 @@ def _run_record_data_manual(
     summary()
 
 
-def run_interactive():
-    """Interactive mode for exploring shots."""
-    print("\n" + "="*70)
-    print("INTERACTIVE MODE")
-    print("="*70)
-
-    robot = DualTurretRobot(
-        turret_separation=TURRET_SEPARATION_INCHES * INCHES_TO_METERS,
-        shooter_height=SHOOTER_HEIGHT
-    )
-
-    while True:
-        print("\nEnter shot parameters (or 'q' to quit):")
-
-        try:
-            dist = input("  Distance to target (m) [5.0]: ").strip()
-            dist = float(dist) if dist else 5.0
-
-            angle = input("  Angle offset (degrees) [0]: ").strip()
-            angle = float(angle) if angle else 0.0
-
-            vx = input("  Robot vx (m/s) [0]: ").strip()
-            vx = float(vx) if vx else 0.0
-
-            vy = input("  Robot vy (m/s) [0]: ").strip()
-            vy = float(vy) if vy else 0.0
-
-        except ValueError:
-            print("Invalid input, try again")
-            continue
-
-        if dist == 'q':
-            break
-
-        # Setup robot
-        angle_rad = np.radians(angle)
-        robot.set_state(
-            position=np.array([
-                TARGET_POSITION[0] - dist * np.cos(angle_rad),
-                TARGET_POSITION[1] - dist * np.sin(angle_rad),
-                0.0
-            ]),
-            heading=angle_rad,
-            velocity=np.array([vx, vy, 0.0])
-        )
-
-        # Optimize
-        print("\nOptimizing...")
-        solution = quick_shot_solution(robot, TARGET_POSITION, vx, vy)
-
-        # Results
-        print("\n" + "-"*50)
-        print("RESULTS:")
-        print("-"*50)
-        print(f"Valid solution: {solution.is_valid}")
-        print(f"\nLeft Turret:")
-        print(f"  Yaw:   {np.degrees(solution.left_shot.yaw):.2f}°")
-        print(f"  Pitch: {np.degrees(solution.left_shot.pitch):.2f}°")
-        print(f"  Speed: {solution.left_shot.exit_speed:.2f} m/s")
-        print(f"  Miss:  {solution.left_shot.miss_distance:.4f} m")
-        print(f"\nRight Turret:")
-        print(f"  Yaw:   {np.degrees(solution.right_shot.yaw):.2f}°")
-        print(f"  Pitch: {np.degrees(solution.right_shot.pitch):.2f}°")
-        print(f"  Speed: {solution.right_shot.exit_speed:.2f} m/s")
-        print(f"  Miss:  {solution.right_shot.miss_distance:.4f} m")
-        print(f"\nMin trajectory separation: {solution.min_separation:.4f} m")
-
-        show = input("\nShow visualization? (y/n) [y]: ").strip().lower()
-        if show != 'n':
-            visualize_solution(solution, robot, TARGET_POSITION)
-
-
-def compare_physics_models():
-    """Compare drag-only vs drag+Magnus trajectories."""
-    print("\n" + "="*70)
-    print("PHYSICS MODEL COMPARISON")
-    print("="*70)
-
-    from physics_advanced import compare_trajectories_drag_vs_magnus
-    import matplotlib.pyplot as plt
-
-    # Launch conditions
-    launch_pos = np.array([0, 0, 0.5])
-    exit_speed = 15.0
-    pitch = np.radians(50)
-    launch_vel = np.array([
-        exit_speed * np.cos(pitch),
-        0,
-        exit_speed * np.sin(pitch)
-    ])
-
-    # Different spin rates
-    spin_rpms = [0, 1000, 2000, 3000, 4000]
-
-    plt.figure(figsize=(12, 6))
-
-    for rpm in spin_rpms:
-        spin_rad_s = rpm * 2 * np.pi / 60 * 0.4  # Approximate ball spin
-
-        traj = AdvancedTrajectory(
-            launch_pos, launch_vel,
-            initial_spin=spin_rad_s
-        )
-
-        points = traj.points
-        distances = [np.sqrt(p[1][0]**2 + p[1][1]**2) for p in points]
-        heights = [p[1][2] for p in points]
-
-        label = f"{rpm} RPM" if rpm > 0 else "No spin"
-        plt.plot(distances, heights, label=label, linewidth=2)
-
-    plt.xlabel('Horizontal Distance (m)')
-    plt.ylabel('Height (m)')
-    plt.title('Effect of Spin (Magnus Effect) on Trajectory')
-    plt.legend()
-    plt.grid(True, alpha=0.3)
-    plt.axhline(y=TARGET_HEIGHT, color='gold', linestyle='--', label='Target height')
-    plt.show()
-
-
-# ============================================================================
-# Main Entry Point
-# ============================================================================
-
-def main():
-    parser = argparse.ArgumentParser(
-        description="Dual Turret Shot Optimizer for FRC 2026",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__
-    )
-
+def main() -> None:
+    parser = argparse.ArgumentParser(description="shot-sim calibration CLI")
+    parser.add_argument("--init-robot-config", action="store_true", help="Create robot_config.json from example")
+    parser.add_argument("--force", action="store_true", help="Overwrite when used with --init-robot-config")
+    parser.add_argument("--record-data", type=str, metavar="DATA_FILE", help="Record calibration shots to JSON")
+    parser.add_argument("--calibrate", type=str, metavar="DATA_FILE", help="Fit parameters from a shot data JSON file")
     parser.add_argument(
-        '--demo', action='store_true',
-        help='Run a quick demonstration'
-    )
-    parser.add_argument(
-        '--generate-tables', action='store_true',
-        help='Generate lookup tables for robot code'
-    )
-    parser.add_argument(
-        '--output-dir', type=str, default='./output',
-        help='Output directory for generated files'
-    )
-    parser.add_argument(
-        '--calibrate', type=str, metavar='DATA_FILE',
-        help='Run calibration on shot data file'
-    )
-    parser.add_argument(
-        '--record-data', type=str, metavar='DATA_FILE',
-        help='Record calibration data interactively (writes JSON)'
-    )
-    parser.add_argument(
-        '--interactive', action='store_true',
-        help='Run in interactive mode'
-    )
-    parser.add_argument(
-        '--compare-physics', action='store_true',
-        help='Compare physics models (drag vs Magnus)'
+        "--method",
+        choices=["local", "global"],
+        default="global",
+        help="Calibration optimizer method (default: global)",
     )
 
     args = parser.parse_args()
 
-    if args.demo:
-        run_demo()
-    elif args.generate_tables:
-        run_table_generation(args.output_dir)
-    elif args.calibrate:
-        run_calibration(args.calibrate)
-    elif args.record_data:
+    if args.init_robot_config:
+        init_robot_config(force=args.force)
+        return
+
+    if args.record_data:
         run_record_data(args.record_data)
-    elif args.interactive:
-        run_interactive()
-    elif args.compare_physics:
-        compare_physics_models()
-    else:
-        # Default: show help and run demo
-        parser.print_help()
-        print("\n")
-        run_demo()
+        return
+
+    if args.calibrate:
+        run_calibration(args.calibrate, method=args.method)
+        return
+
+    parser.print_help()
 
 
 if __name__ == "__main__":
