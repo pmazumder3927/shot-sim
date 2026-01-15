@@ -1,8 +1,33 @@
 [
   {
+    "distance_m": 1.5,
+    "pitch_offset_deg": 0.4265901580134847,
+    "velocity_scale": 1.1293319162242221
+  },
+  {
+    "distance_m": 1.75,
+    "pitch_offset_deg": 0.4117862067085417,
+    "velocity_scale": 1.1014383378229866
+  },
+  {
     "distance_m": 2.0,
     "pitch_offset_deg": 0.3930876250253014,
     "velocity_scale": 1.1016632014827408
+  },
+  {
+    "distance_m": 2.25,
+    "pitch_offset_deg": 0.37795039612168047,
+    "velocity_scale": 1.0916943660746483
+  },
+  {
+    "distance_m": 2.5,
+    "pitch_offset_deg": 0.360811977914923,
+    "velocity_scale": 1.0814553486693494
+  },
+  {
+    "distance_m": 2.75,
+    "pitch_offset_deg": 0.3412955539762084,
+    "velocity_scale": 1.0702939763429875
   },
   {
     "distance_m": 3.0,
@@ -10,9 +35,39 @@
     "velocity_scale": 1.063571352695257
   },
   {
+    "distance_m": 3.25,
+    "pitch_offset_deg": 0.2979908917169671,
+    "velocity_scale": 1.0495361249002473
+  },
+  {
+    "distance_m": 3.5,
+    "pitch_offset_deg": 0.284709881676823,
+    "velocity_scale": 1.0547417897907965
+  },
+  {
+    "distance_m": 3.75,
+    "pitch_offset_deg": 0.2708793998239153,
+    "velocity_scale": 1.0594793211982758
+  },
+  {
     "distance_m": 4.0,
     "pitch_offset_deg": 0.2567318470431765,
     "velocity_scale": 1.0639561884216389
+  },
+  {
+    "distance_m": 4.25,
+    "pitch_offset_deg": 0.24241978130781616,
+    "velocity_scale": 1.0682784283584197
+  },
+  {
+    "distance_m": 4.5,
+    "pitch_offset_deg": 0.22804556158384512,
+    "velocity_scale": 1.0725058721538607
+  },
+  {
+    "distance_m": 4.75,
+    "pitch_offset_deg": 0.21367893045432346,
+    "velocity_scale": 1.0766746030599224
   },
   {
     "distance_m": 5.0,
@@ -20,9 +75,39 @@
     "velocity_scale": 1.0469113698584225
   },
   {
+    "distance_m": 5.25,
+    "pitch_offset_deg": 0.16960579429016587,
+    "velocity_scale": 1.0508500356150685
+  },
+  {
+    "distance_m": 5.5,
+    "pitch_offset_deg": 0.15653573755296754,
+    "velocity_scale": 1.054641559066176
+  },
+  {
+    "distance_m": 5.75,
+    "pitch_offset_deg": 0.14349033554680285,
+    "velocity_scale": 1.0583261651157214
+  },
+  {
     "distance_m": 6.0,
     "pitch_offset_deg": 0.1304961227023048,
     "velocity_scale": 1.0619332187139976
+  },
+  {
+    "distance_m": 6.25,
+    "pitch_offset_deg": 0.11757254194628572,
+    "velocity_scale": 1.065482819562318
+  },
+  {
+    "distance_m": 6.5,
+    "pitch_offset_deg": 0.10473379059329754,
+    "velocity_scale": 1.0689906694355018
+  },
+  {
+    "distance_m": 6.75,
+    "pitch_offset_deg": 0.09199014589467983,
+    "velocity_scale": 1.0724684101181448
   },
   {
     "distance_m": 7.0,
@@ -30,8 +115,43 @@
     "velocity_scale": 1.0343191709062247
   },
   {
+    "distance_m": 7.25,
+    "pitch_offset_deg": 0.038734734607613494,
+    "velocity_scale": 1.0375300237993774
+  },
+  {
+    "distance_m": 7.5,
+    "pitch_offset_deg": 0.026824082559721775,
+    "velocity_scale": 1.0407093034346173
+  },
+  {
+    "distance_m": 7.75,
+    "pitch_offset_deg": 0.014980775223808074,
+    "velocity_scale": 1.0438674527462877
+  },
+  {
     "distance_m": 8.0,
     "pitch_offset_deg": 0.003211268587631544,
     "velocity_scale": 1.0470137769564198
+  },
+  {
+    "distance_m": 8.25,
+    "pitch_offset_deg": -0.025042368978558473,
+    "velocity_scale": 1.0313701639832764
+  },
+  {
+    "distance_m": 8.5,
+    "pitch_offset_deg": -0.03650649777012856,
+    "velocity_scale": 1.034559619744026
+  },
+  {
+    "distance_m": 8.75,
+    "pitch_offset_deg": -0.047900779702373164,
+    "velocity_scale": 1.0377428395930974
+  },
+  {
+    "distance_m": 9.0,
+    "pitch_offset_deg": -0.0793991210167686,
+    "velocity_scale": 1.021405585924537
   }
 ]

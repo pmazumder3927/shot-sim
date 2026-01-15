@@ -34,7 +34,10 @@ A physics-based trajectory solver for FRC robots with two shooters. Optimizes sh
 # Install dependencies
 pip install -r requirements.txt
 
-# Generate correction table and visualize
+# Interactive visualizer - drive around with WASD!
+python interactive_viz.py
+
+# Static visualizations
 python visualizer.py
 
 # This creates:
@@ -43,6 +46,33 @@ python visualizer.py
 #   - distance_sweep.png
 #   - velocity_compensation.png
 ```
+
+## Interactive Visualizer
+
+The interactive visualizer lets you drive a robot around the field and see trajectories update in real-time.
+
+```bash
+python interactive_viz.py
+```
+
+**Controls:**
+| Key | Action |
+|-----|--------|
+| W/S | Move forward/backward |
+| A/D | Strafe left/right |
+| Q/E | Rotate heading |
+| Arrow keys | Set robot velocity (for shoot-on-move) |
+| 0 | Zero velocity |
+| 1/2 | Move target closer/farther |
+| R | Reset position |
+| T | Toggle trajectory trails |
+| Space | Pause |
+| Escape | Quit |
+
+The visualizer shows:
+- **Top-down view**: Robot (cyan), left turret trajectory (red), right turret trajectory (cyan), target (gold star)
+- **Side view**: Height vs distance with target line
+- **Info panel**: Shot parameters for both turrets
 
 ---
 
@@ -413,7 +443,8 @@ See `shot_solver.py` for reference implementation.
 | File | Purpose |
 |------|---------|
 | `shot_solver.py` | Core math - port to Java |
-| `visualizer.py` | Validation plots |
+| `interactive_viz.py` | Interactive WASD visualizer |
+| `visualizer.py` | Static validation plots |
 | `corrections.json` | Deploy to robot |
 | `tuning_data.csv` | Your test results |
 | `physics.py` | Basic trajectory (reference) |
