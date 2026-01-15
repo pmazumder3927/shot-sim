@@ -317,6 +317,9 @@ def _run_record_data_guided_sweep(
     if start in ("q", "quit", "exit"):
         return
 
+    auto_adjust = (input("Auto-adjust RPM within each setting based on miss? [Y/n] (Y): ").strip() or "y").lower()
+    auto_adjust = auto_adjust not in ("n", "no", "0", "false", "f")
+
     def save() -> None:
         save_calibration_data(shots, str(path))
 
@@ -415,6 +418,17 @@ def _run_record_data_guided_sweep(
             save()
             existing_counts[key] = existing_counts.get(key, 0) + 1
             print(f"  Saved shot #{len(shots)}")
+
+            if auto_adjust:
+                actual = float(distance_m + horizontal_miss)
+                if actual > 0.25:
+                    rpm_next = float(rpm * np.sqrt(max(distance_m / actual, 0.05)))
+                    rpm_next = float(np.clip(rpm_next, robot_cfg.limits.min_rpm, robot_cfg.limits.max_rpm))
+                    rpm_next = float(np.round(rpm_next / 10.0) * 10.0)
+                    if abs(rpm_next - rpm) >= 10.0:
+                        print(f"  Next RPM suggestion: {rpm_next:.0f}")
+                    rpm = rpm_next
+
             shot_i += 1
 
     print("\nDone.")

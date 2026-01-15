@@ -334,7 +334,8 @@ class InteractiveVisualizer:
 
         def simulate(turret_pos, shot):
             pitch_rad = np.radians(shot.pitch_deg)
-            yaw_rad = np.radians(shot.yaw_deg) + self.robot_heading
+            # yaw_deg is already field-relative from the solver
+            yaw_rad = np.radians(shot.yaw_deg)
 
             vel = np.array([
                 shot.velocity_mps * np.cos(pitch_rad) * np.cos(yaw_rad) + self.robot_vx,

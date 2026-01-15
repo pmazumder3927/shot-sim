@@ -230,10 +230,14 @@ This gives continuous error values and is much faster to record.
 Record data interactively:
 
 ```bash
+python main.py --init-robot-config   # optional (creates robot_config.json)
 python main.py --record-data shot_data.json
 ```
 
-Choose **Mode 1 (Ground mark)**, then for each shot enter the miss like `-6in` (short) or `+0.25m` (long).
+Choose **guided sweep** (default) to be walked through a full distance/angle sweep based on `robot_config.json`.
+
+For each shot enter the miss like `-6in` (short) or `+0.25m` (long).
+Optionally enable RPM auto-adjust so the tool suggests the next RPM to converge on the mark faster.
 
 Then fit parameters:
 
@@ -241,7 +245,7 @@ Then fit parameters:
 python main.py --calibrate shot_data.json
 ```
 
-This writes `calibrated_params.json`, which is automatically loaded when you run `python main.py --generate-tables`.
+This writes `calibrated_params.json`, which `main.py` will use later to give better starting RPM suggestions during recording.
 
 ### 3.3 Data Recording Template
 
