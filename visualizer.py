@@ -407,14 +407,15 @@ def main():
     print("Shot Solver Visualizer")
     print("=" * 50)
 
-    # Generate corrections first
-    print("\n1. Generating correction table...")
+    # Generate corrections first (dense table: 0.25m resolution)
+    print("\n1. Generating correction table (0.25m resolution)...")
     corrections = generate_correction_table(
         target_height=72 * INCHES_TO_METERS,
         shooter_height=0.5,
-        distances=[2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        verbose=False  # Suppress per-entry output for dense table
     )
     corrections.save('corrections.json')
+    print(f"   Generated {len(corrections.entries)} entries")
 
     # Create visualizer with corrections
     viz = ShotVisualizer(corrections=corrections)
@@ -425,7 +426,7 @@ def main():
 
     # Distance sweep
     print("\n3. Plotting distance sweep...")
-    viz.plot_distance_sweep(distances=[2.0, 3.0, 4.0, 5.0, 6.0, 7.0])
+    viz.plot_distance_sweep(distances=[2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
 
     # Velocity compensation
     print("\n4. Plotting velocity compensation...")

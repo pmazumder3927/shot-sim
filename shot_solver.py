@@ -517,22 +517,27 @@ def generate_correction_table(
     target_height: float = 1.83,  # 72 inches
     shooter_height: float = 0.5,
     flywheel_rpm: float = 4000,
-    distances: List[float] = None
+    distances: List[float] = None,
+    verbose: bool = True
 ) -> CorrectionTable:
     """
     Generate correction table by comparing analytical vs physics simulation.
+
+    Default resolution: 0.25m from 1.5m to 9m (31 entries)
     """
     if distances is None:
-        distances = [2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+        # Dense table: 0.25m increments from 1.5m to 9m
+        distances = [1.5 + 0.25 * i for i in range(31)]  # 1.5, 1.75, 2.0, ..., 9.0
 
     sim = PhysicsSimulator()
     table = CorrectionTable()
 
     height_diff = target_height - shooter_height
 
-    print("Generating correction table...")
-    print(f"{'Distance':<10} {'Analytical':<20} {'Simulated':<20} {'Corrections':<20}")
-    print("-" * 70)
+    if verbose:
+        print("Generating correction table...")
+        print(f"{'Distance':<10} {'Analytical':<20} {'Simulated':<20} {'Corrections':<20}")
+        print("-" * 70)
 
     for dist in distances:
         # Get analytical solution
@@ -554,7 +559,8 @@ def generate_correction_table(
         result = sim.find_landing(times, positions, target_height)
 
         if result is None:
-            print(f"{dist:<10.1f} Shot didn't reach target - skipping")
+            if verbose:
+                print(f"{dist:<10.1f} Shot didn't reach target - skipping")
             continue
 
         t_sim, pos_sim = result
@@ -577,9 +583,13 @@ def generate_correction_table(
 
         table.add_entry(dist, pitch_offset, velocity_scale)
 
-        print(f"{dist:<10.1f} p={pitch_a:.1f}° v={vel_a:.1f}  "
-              f"landed={actual_dist:.2f}m  "
-              f"Δp={pitch_offset:.2f}° ×v={velocity_scale:.3f}")
+        if verbose:
+            print(f"{dist:<10.1f} p={pitch_a:.1f}° v={vel_a:.1f}  "
+                  f"landed={actual_dist:.2f}m  "
+                  f"Δp={pitch_offset:.2f}° ×v={velocity_scale:.3f}")
+
+    if verbose:
+        print(f"\nGenerated {len(table.entries)} correction entries")
 
     return table
 

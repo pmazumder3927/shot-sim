@@ -1,0 +1,20 @@
+{
+  "shooter_height_m": 0.5,
+  "wheel_radius_m": 0.051,
+  "ball_radius_m": 0.075,
+  "ball_mass_kg": 0.235,
+  "hit_tolerance_m": 0.15,
+  "limits": {
+    "min_rpm": 2000.0,
+    "max_rpm": 6000.0,
+    "min_hood_deg": 25.0,
+    "max_hood_deg": 65.0
+  },
+  "sweep": {
+    "distance_min_m": 2.0,
+    "distance_max_m": 8.0,
+    "distance_step_m": 0.5,
+    "angles_deg": [30.0, 45.0, 60.0],
+    "shots_per_setting": 3
+  }
+}

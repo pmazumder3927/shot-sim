@@ -226,6 +226,7 @@ class AdvancedTrajectory:
         self._positions: List[np.ndarray] = []
         self._velocities: List[np.ndarray] = []
         self._spins: List[float] = []
+        self._ground_impact: Optional[Tuple[float, np.ndarray, np.ndarray, float]] = None
 
         self._compute_trajectory()
 
@@ -312,11 +313,43 @@ class AdvancedTrajectory:
             self._velocities.append(solution.y[3:6, i].copy())
             self._spins.append(solution.y[6, i])
 
+        # If we hit the ground, append the exact impact state (t may not be in t_eval)
+        try:
+            if solution.t_events and len(solution.t_events[0]) > 0:
+                t_impact = float(solution.t_events[0][0])
+                impact_state = solution.sol(t_impact)
+                impact_pos = impact_state[:3].copy()
+                impact_vel = impact_state[3:6].copy()
+                impact_spin = float(impact_state[6])
+
+                self._ground_impact = (t_impact, impact_pos, impact_vel, impact_spin)
+
+                if not self._times or abs(self._times[-1] - t_impact) > 1e-9:
+                    self._times.append(t_impact)
+                    self._positions.append(impact_pos.copy())
+                    self._velocities.append(impact_vel.copy())
+                    self._spins.append(impact_spin)
+        except Exception:
+            self._ground_impact = None
+
         self._solution = solution
 
     @property
     def duration(self) -> float:
+        if self._ground_impact is not None:
+            return self._ground_impact[0]
         return self._times[-1] if self._times else 0.0
+
+    @property
+    def ground_impact(self) -> Optional[Tuple[float, np.ndarray, np.ndarray, float]]:
+        """
+        Returns exact first ground impact as (time, position, velocity, spin),
+        or None if the trajectory did not hit the ground within max_time.
+        """
+        if self._ground_impact is None:
+            return None
+        t, pos, vel, spin = self._ground_impact
+        return float(t), pos.copy(), vel.copy(), float(spin)
 
     @property
     def apex(self) -> Tuple[float, np.ndarray]:

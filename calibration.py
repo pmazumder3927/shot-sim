@@ -13,13 +13,18 @@ import numpy as np
 import json
 from dataclasses import dataclass, asdict
 from typing import List, Dict, Tuple, Optional
-from scipy.optimize import minimize, differential_evolution
+from scipy.optimize import minimize, differential_evolution, brentq
 import matplotlib.pyplot as plt
 
 from physics_advanced import (
     AdvancedTrajectory, AdvancedProjectileParams, FlywheelConfig,
     compute_trajectory_with_flywheel
 )
+
+MEASUREMENT_TARGET_HEIGHT = "target_height"   # Compare long/short at z = target_height
+MEASUREMENT_TARGET_PLANE = "target_plane"     # Compare high/low at x = distance_to_target
+MEASUREMENT_TARGET_POINT = "target_point"     # Compare both long/short and high/low
+MEASUREMENT_GROUND_IMPACT = "ground_impact"   # Compare long/short at first ground impact (z=0)
 
 
 @dataclass
@@ -46,6 +51,17 @@ class ShotDataPoint:
     # If didn't hit, where did it land relative to target?
     horizontal_miss: float = 0.0  # meters, positive = overshot
     vertical_miss: float = 0.0  # meters, positive = too high
+
+    # How this data point was measured.
+    # - target_height: long/short error at the target height crossing
+    # - target_plane: high/low error at the target distance plane
+    # - target_point: both of the above (if you can measure both)
+    # - ground_impact: long/short error where the ball first hits the ground
+    measurement_type: str = MEASUREMENT_TARGET_HEIGHT
+
+    # If hit_target=True, treat this as "within tolerance" instead of exact-zero error.
+    # If None, Calibrator will use its default tolerance.
+    target_tolerance_m: Optional[float] = None
 
     # Optional: measured exit velocity if you have a way to measure it
     measured_exit_velocity: Optional[float] = None
@@ -145,9 +161,9 @@ class ShotPredictor:
         self.ball_radius = ball_radius
         self.ball_mass = ball_mass
 
-    def predict_shot(self, data: ShotDataPoint) -> Tuple[float, float]:
+    def predict_shot(self, data: ShotDataPoint) -> Tuple[float, float, float]:
         """
-        Predict where a shot will land.
+        Predict where a shot will land and how close it passes to the target point.
 
         Returns:
             (horizontal_error, vertical_error) relative to target
@@ -205,30 +221,90 @@ class ShotPredictor:
             flywheel_config=flywheel
         )
 
-        # Find where trajectory crosses target height
-        crossings = trajectory.find_height_crossing(
-            data.target_height, descending_only=True
-        )
+        # Convenience: always compute closest approach to the target point.
+        target_point = np.array([data.distance_to_target, 0.0, data.target_height])
+        try:
+            positions = np.array([p[1] for p in trajectory.points])
+            miss_distance = float(np.min(np.linalg.norm(positions - target_point, axis=1)))
+        except Exception:
+            miss_distance = float("inf")
 
-        if not crossings:
-            # Ball never reached target height on descent
-            # Find max height and compute undershoot
-            apex_time, apex_pos = trajectory.apex
-            if apex_pos[2] < data.target_height:
-                # Never got high enough
-                return -10.0, apex_pos[2] - data.target_height
+        if data.measurement_type == MEASUREMENT_GROUND_IMPACT:
+            impact = getattr(trajectory, "ground_impact", None)
+            if impact is None:
+                return -10.0, 0.0, miss_distance
+            _, impact_pos, _impact_vel, _impact_spin = impact
+            horizontal_error = float(impact_pos[0] - data.distance_to_target)
+            return horizontal_error, 0.0, miss_distance
+
+        # === Measurement: long/short at target height ===
+        horizontal_error = 0.0
+        vertical_error = 0.0
+
+        if data.measurement_type in (MEASUREMENT_TARGET_HEIGHT, MEASUREMENT_TARGET_POINT):
+            crossings = trajectory.find_height_crossing(
+                data.target_height, descending_only=True
+            )
+
+            if not crossings:
+                apex_time, apex_pos = trajectory.apex
+                if apex_pos[2] < data.target_height:
+                    # Never got high enough
+                    horizontal_error = -10.0
+                    vertical_error = float(apex_pos[2] - data.target_height)
+                else:
+                    # Got high enough but no descending crossing found
+                    horizontal_error = -5.0
+                    vertical_error = 0.0
             else:
-                # Got high enough but no descending crossing found
-                # This shouldn't happen, return large error
-                return -5.0, 0.0
+                t_cross, cross_pos, cross_vel = crossings[0]
+                horizontal_error = float(cross_pos[0] - data.distance_to_target)
 
-        t_impact, impact_pos, impact_vel = crossings[0]
+        # === Measurement: high/low at target distance plane ===
+        if data.measurement_type in (MEASUREMENT_TARGET_PLANE, MEASUREMENT_TARGET_POINT):
+            # Find crossing at x = distance_to_target (typically only one)
+            target_x = data.distance_to_target
+            times = [p[0] for p in trajectory.points]
+            xs = [p[1][0] for p in trajectory.points]
 
-        # Compute errors
-        horizontal_error = impact_pos[0] - data.distance_to_target
-        vertical_error = 0.0  # By definition, we found crossing at target height
+            t_cross = None
+            for i in range(1, len(times)):
+                x_prev = xs[i - 1]
+                x_curr = xs[i]
+                if (x_prev - target_x) * (x_curr - target_x) < 0:
+                    t_prev = times[i - 1]
+                    t_curr = times[i]
 
-        return horizontal_error, vertical_error
+                    def x_diff(t):
+                        return trajectory._solution.sol(t)[0] - target_x  # type: ignore[attr-defined]
+
+                    try:
+                        t_candidate = float(brentq(x_diff, t_prev, t_curr))
+                        state = trajectory._solution.sol(t_candidate)  # type: ignore[attr-defined]
+                        pos, vel = state[:3], state[3:6]
+                        if vel[2] < 0:  # Prefer descending crossing
+                            t_cross = t_candidate
+                            break
+                        # Keep ascending as fallback if no descending found
+                        if t_cross is None:
+                            t_cross = t_candidate
+                    except Exception:
+                        pass
+
+            if t_cross is None:
+                # Never reached target_x before hitting ground
+                impact = getattr(trajectory, "ground_impact", None)
+                if impact is None:
+                    vertical_error = -10.0
+                else:
+                    _, impact_pos, _impact_vel, _impact_spin = impact
+                    # Below target by at least target_height when it hits the ground short
+                    vertical_error = float(impact_pos[2] - data.target_height)
+            else:
+                pos, vel, _spin = trajectory.state_at_time(t_cross)
+                vertical_error = float(pos[2] - data.target_height)
+
+        return float(horizontal_error), float(vertical_error), miss_distance
 
 
 class Calibrator:
@@ -241,12 +317,14 @@ class Calibrator:
         shot_data: List[ShotDataPoint],
         wheel_radius: float = 0.051,
         ball_radius: float = 0.075,  # 5.9" diameter / 2
-        ball_mass: float = 0.235
+        ball_mass: float = 0.235,
+        hit_tolerance_m: float = 0.15
     ):
         self.shot_data = shot_data
         self.wheel_radius = wheel_radius
         self.ball_radius = ball_radius
         self.ball_mass = ball_mass
+        self.hit_tolerance_m = hit_tolerance_m
 
         # Split into train/test
         np.random.seed(42)
@@ -281,19 +359,25 @@ class Calibrator:
             data = self.shot_data[idx]
 
             try:
-                h_error, v_error = predictor.predict_shot(data)
+                h_error, v_error, miss_distance = predictor.predict_shot(data)
 
-                # Compare to actual observed result
                 if data.hit_target:
-                    # Should have ~0 error
-                    target_h_error = 0.0
-                    target_v_error = 0.0
+                    # Hinge loss: "within tolerance", not exact 0.
+                    tol = data.target_tolerance_m
+                    if tol is None:
+                        tol = self.hit_tolerance_m
+                    loss = max(0.0, miss_distance - tol) ** 2
                 else:
-                    target_h_error = data.horizontal_miss
-                    target_v_error = data.vertical_miss
+                    # Compare only the components that match the measurement type.
+                    mtype = getattr(data, "measurement_type", MEASUREMENT_TARGET_HEIGHT)
+                    if mtype == MEASUREMENT_TARGET_PLANE:
+                        loss = (v_error - data.vertical_miss) ** 2
+                    elif mtype == MEASUREMENT_TARGET_POINT:
+                        loss = (h_error - data.horizontal_miss) ** 2 + (v_error - data.vertical_miss) ** 2
+                    else:
+                        # target_height or ground_impact
+                        loss = (h_error - data.horizontal_miss) ** 2
 
-                # Loss is squared difference between predicted and observed
-                loss = (h_error - target_h_error)**2 + (v_error - target_v_error)**2
                 total_loss += loss
                 valid_shots += 1
 
@@ -389,40 +473,67 @@ class Calibrator:
         )
 
         errors = []
-        predictions = []
+        hit_checks = []
 
         for idx in self.test_indices:
             data = self.shot_data[idx]
-            h_error, v_error = predictor.predict_shot(data)
+            h_error, v_error, miss_distance = predictor.predict_shot(data)
 
-            actual_h = 0.0 if data.hit_target else data.horizontal_miss
-            actual_v = 0.0 if data.hit_target else data.vertical_miss
+            if data.hit_target:
+                tol = data.target_tolerance_m
+                if tol is None:
+                    tol = self.hit_tolerance_m
+                hit_checks.append({
+                    'miss_distance': miss_distance,
+                    'tolerance': tol,
+                    'within_tolerance': miss_distance <= tol,
+                    'distance': data.distance_to_target,
+                    'rpm': data.flywheel_rpm,
+                    'angle': data.hood_angle_degrees
+                })
+                continue
+
+            mtype = getattr(data, "measurement_type", MEASUREMENT_TARGET_HEIGHT)
+            actual_h = data.horizontal_miss
+            actual_v = data.vertical_miss
+
+            error_h = None
+            error_v = None
+            if mtype in (MEASUREMENT_TARGET_HEIGHT, MEASUREMENT_TARGET_POINT, MEASUREMENT_GROUND_IMPACT):
+                error_h = h_error - actual_h
+            if mtype in (MEASUREMENT_TARGET_PLANE, MEASUREMENT_TARGET_POINT):
+                error_v = v_error - actual_v
 
             errors.append({
+                'measurement_type': mtype,
                 'predicted_h': h_error,
                 'actual_h': actual_h,
-                'error_h': h_error - actual_h,
+                'error_h': error_h,
                 'predicted_v': v_error,
                 'actual_v': actual_v,
-                'error_v': v_error - actual_v,
+                'error_v': error_v,
                 'distance': data.distance_to_target,
                 'rpm': data.flywheel_rpm,
                 'angle': data.hood_angle_degrees
             })
 
-        h_errors = [e['error_h'] for e in errors]
-        v_errors = [e['error_v'] for e in errors]
+        h_errors = [e['error_h'] for e in errors if e['error_h'] is not None]
+        v_errors = [e['error_v'] for e in errors if e['error_v'] is not None]
 
         return {
-            'rmse_horizontal': np.sqrt(np.mean(np.array(h_errors)**2)),
-            'rmse_vertical': np.sqrt(np.mean(np.array(v_errors)**2)),
-            'mean_h_error': np.mean(h_errors),
-            'mean_v_error': np.mean(v_errors),
-            'std_h_error': np.std(h_errors),
-            'std_v_error': np.std(v_errors),
-            'max_h_error': np.max(np.abs(h_errors)),
-            'max_v_error': np.max(np.abs(v_errors)),
-            'detailed_errors': errors
+            'rmse_horizontal': float(np.sqrt(np.mean(np.array(h_errors) ** 2))) if h_errors else float("nan"),
+            'rmse_vertical': float(np.sqrt(np.mean(np.array(v_errors) ** 2))) if v_errors else float("nan"),
+            'mean_h_error': float(np.mean(h_errors)) if h_errors else float("nan"),
+            'mean_v_error': float(np.mean(v_errors)) if v_errors else float("nan"),
+            'std_h_error': float(np.std(h_errors)) if h_errors else float("nan"),
+            'std_v_error': float(np.std(v_errors)) if v_errors else float("nan"),
+            'max_h_error': float(np.max(np.abs(h_errors))) if h_errors else float("nan"),
+            'max_v_error': float(np.max(np.abs(v_errors))) if v_errors else float("nan"),
+            'hit_within_tolerance_rate': (
+                float(np.mean([h['within_tolerance'] for h in hit_checks])) if hit_checks else float("nan")
+            ),
+            'hit_checks': hit_checks,
+            'detailed_errors': errors,
         }
 
     def plot_validation(self, params: CalibrationParams = None):
@@ -431,51 +542,75 @@ class Calibrator:
         """
         validation = self.validate(params)
         errors = validation['detailed_errors']
+        errors_h = [e for e in errors if e.get('error_h') is not None]
+        errors_v = [e for e in errors if e.get('error_v') is not None]
 
         fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 
         # Predicted vs Actual horizontal
         ax = axes[0, 0]
-        pred = [e['predicted_h'] for e in errors]
-        actual = [e['actual_h'] for e in errors]
-        ax.scatter(actual, pred, alpha=0.7)
-        lims = [min(min(actual), min(pred)), max(max(actual), max(pred))]
-        ax.plot(lims, lims, 'r--', label='Perfect prediction')
-        ax.set_xlabel('Actual Horizontal Miss (m)')
-        ax.set_ylabel('Predicted Horizontal Miss (m)')
-        ax.set_title('Horizontal: Predicted vs Actual')
-        ax.legend()
-        ax.grid(True, alpha=0.3)
+        if errors_h:
+            pred = [e['predicted_h'] for e in errors_h]
+            actual = [e['actual_h'] for e in errors_h]
+            ax.scatter(actual, pred, alpha=0.7)
+            lims = [min(min(actual), min(pred)), max(max(actual), max(pred))]
+            ax.plot(lims, lims, 'r--', label='Perfect prediction')
+            ax.set_xlabel('Actual Horizontal Miss (m)')
+            ax.set_ylabel('Predicted Horizontal Miss (m)')
+            ax.set_title('Horizontal: Predicted vs Actual')
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+        else:
+            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
+                    ha='center', va='center', transform=ax.transAxes)
+            ax.set_axis_off()
 
         # Error vs Distance
         ax = axes[0, 1]
-        distances = [e['distance'] for e in errors]
-        h_err = [e['error_h'] for e in errors]
-        ax.scatter(distances, h_err, alpha=0.7)
-        ax.axhline(y=0, color='r', linestyle='--')
-        ax.set_xlabel('Distance to Target (m)')
-        ax.set_ylabel('Horizontal Error (m)')
-        ax.set_title('Error vs Distance')
-        ax.grid(True, alpha=0.3)
+        if errors_h:
+            distances = [e['distance'] for e in errors_h]
+            h_err = [e['error_h'] for e in errors_h]
+            ax.scatter(distances, h_err, alpha=0.7)
+            ax.axhline(y=0, color='r', linestyle='--')
+            ax.set_xlabel('Distance to Target (m)')
+            ax.set_ylabel('Horizontal Error (m)')
+            ax.set_title('Horizontal Error vs Distance')
+            ax.grid(True, alpha=0.3)
+        else:
+            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
+                    ha='center', va='center', transform=ax.transAxes)
+            ax.set_axis_off()
 
         # Error vs RPM
         ax = axes[1, 0]
-        rpms = [e['rpm'] for e in errors]
-        ax.scatter(rpms, h_err, alpha=0.7)
-        ax.axhline(y=0, color='r', linestyle='--')
-        ax.set_xlabel('Flywheel RPM')
-        ax.set_ylabel('Horizontal Error (m)')
-        ax.set_title('Error vs RPM')
-        ax.grid(True, alpha=0.3)
+        if errors_h:
+            rpms = [e['rpm'] for e in errors_h]
+            h_err = [e['error_h'] for e in errors_h]
+            ax.scatter(rpms, h_err, alpha=0.7)
+            ax.axhline(y=0, color='r', linestyle='--')
+            ax.set_xlabel('Flywheel RPM')
+            ax.set_ylabel('Horizontal Error (m)')
+            ax.set_title('Horizontal Error vs RPM')
+            ax.grid(True, alpha=0.3)
+        else:
+            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
+                    ha='center', va='center', transform=ax.transAxes)
+            ax.set_axis_off()
 
         # Error distribution
         ax = axes[1, 1]
-        ax.hist(h_err, bins=20, alpha=0.7, edgecolor='black')
-        ax.axvline(x=0, color='r', linestyle='--')
-        ax.set_xlabel('Horizontal Error (m)')
-        ax.set_ylabel('Count')
-        ax.set_title(f'Error Distribution (RMSE: {validation["rmse_horizontal"]:.4f}m)')
-        ax.grid(True, alpha=0.3)
+        if errors_h:
+            h_err = [e['error_h'] for e in errors_h]
+            ax.hist(h_err, bins=20, alpha=0.7, edgecolor='black')
+            ax.axvline(x=0, color='r', linestyle='--')
+            ax.set_xlabel('Horizontal Error (m)')
+            ax.set_ylabel('Count')
+            ax.set_title(f'Horizontal Error Distribution (RMSE: {validation["rmse_horizontal"]:.4f}m)')
+            ax.grid(True, alpha=0.3)
+        else:
+            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
+                    ha='center', va='center', transform=ax.transAxes)
+            ax.set_axis_off()
 
         plt.tight_layout()
         plt.show()

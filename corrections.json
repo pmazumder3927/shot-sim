@@ -1,0 +1,37 @@
+[
+  {
+    "distance_m": 2.0,
+    "pitch_offset_deg": 0.3930876250253014,
+    "velocity_scale": 1.1016632014827408
+  },
+  {
+    "distance_m": 3.0,
+    "pitch_offset_deg": 0.32210318818436645,
+    "velocity_scale": 1.063571352695257
+  },
+  {
+    "distance_m": 4.0,
+    "pitch_offset_deg": 0.2567318470431765,
+    "velocity_scale": 1.0639561884216389
+  },
+  {
+    "distance_m": 5.0,
+    "pitch_offset_deg": 0.1826642679748643,
+    "velocity_scale": 1.0469113698584225
+  },
+  {
+    "distance_m": 6.0,
+    "pitch_offset_deg": 0.1304961227023048,
+    "velocity_scale": 1.0619332187139976
+  },
+  {
+    "distance_m": 7.0,
+    "pitch_offset_deg": 0.05070424973507546,
+    "velocity_scale": 1.0343191709062247
+  },
+  {
+    "distance_m": 8.0,
+    "pitch_offset_deg": 0.003211268587631544,
+    "velocity_scale": 1.0470137769564198
+  }
+]
