@@ -1,30 +1,38 @@
-"""
-Calibration module for tuning physics model to real robot data.
+"""Fit physics parameters to recorded real-world shot data.
 
-Workflow:
-1. Collect real shot data on the robot (distance, angle, RPM, impact point)
-2. Load data into this module
-3. Run optimization to fit physics parameters
-4. Validate against held-out test data
-5. Export tuned parameters for use in robot code
+The workflow this module implements:
+
+1. Collect shots on the real robot (distance, hood angle, flywheel RPM,
+   observed miss).
+2. Save them as a JSON array of :class:`ShotDataPoint`.
+3. Run :class:`Calibrator`, which optimizes :class:`CalibrationParams` -
+   drag, Magnus, spin transfer, etc. - to minimize the prediction error
+   against the recorded data.
+4. Sanity-check the result with :meth:`Calibrator.validate` on a held-out
+   test split.
+5. Persist the fitted parameters; downstream code uses them when
+   generating new correction tables.
 """
 
-import numpy as np
+from __future__ import annotations
+
 import json
-from dataclasses import dataclass, asdict
-from typing import List, Dict, Tuple, Optional
-from scipy.optimize import minimize, differential_evolution, brentq
-import matplotlib.pyplot as plt
+from dataclasses import asdict, dataclass
 
-from physics_advanced import (
-    AdvancedTrajectory, AdvancedProjectileParams, FlywheelConfig,
-    compute_trajectory_with_flywheel
+import matplotlib.pyplot as plt
+import numpy as np
+from scipy.optimize import brentq, differential_evolution, minimize
+
+from .physics_advanced import (
+    AdvancedProjectileParams,
+    FlywheelConfig,
+    compute_trajectory_with_flywheel,
 )
 
-MEASUREMENT_TARGET_HEIGHT = "target_height"   # Compare long/short at z = target_height
-MEASUREMENT_TARGET_PLANE = "target_plane"     # Compare high/low at x = distance_to_target
-MEASUREMENT_TARGET_POINT = "target_point"     # Compare both long/short and high/low
-MEASUREMENT_GROUND_IMPACT = "ground_impact"   # Compare long/short at first ground impact (z=0)
+MEASUREMENT_TARGET_HEIGHT = "target_height"  # Compare long/short at z = target_height
+MEASUREMENT_TARGET_PLANE = "target_plane"  # Compare high/low at x = distance_to_target
+MEASUREMENT_TARGET_POINT = "target_point"  # Compare both long/short and high/low
+MEASUREMENT_GROUND_IMPACT = "ground_impact"  # Compare long/short at first ground impact (z=0)
 
 
 @dataclass
@@ -37,6 +45,7 @@ class ShotDataPoint:
     2. Set shooter to known hood angle and flywheel RPM
     3. Fire shot and record where it lands (or if it hits target)
     """
+
     # Shooter settings
     distance_to_target: float  # meters (horizontal distance)
     hood_angle_degrees: float  # degrees
@@ -61,10 +70,10 @@ class ShotDataPoint:
 
     # If hit_target=True, treat this as "within tolerance" instead of exact-zero error.
     # If None, Calibrator will use its default tolerance.
-    target_tolerance_m: Optional[float] = None
+    target_tolerance_m: float | None = None
 
     # Optional: measured exit velocity if you have a way to measure it
-    measured_exit_velocity: Optional[float] = None
+    measured_exit_velocity: float | None = None
 
     # Robot velocity during shot (for shoot-on-move calibration)
     robot_vx: float = 0.0
@@ -74,7 +83,7 @@ class ShotDataPoint:
         return asdict(self)
 
     @staticmethod
-    def from_dict(d: dict) -> 'ShotDataPoint':
+    def from_dict(d: dict) -> ShotDataPoint:
         return ShotDataPoint(**d)
 
 
@@ -84,6 +93,7 @@ class CalibrationParams:
     Tunable parameters for the physics model.
     These are what we're trying to find values for.
     """
+
     # Drag
     drag_coefficient: float = 0.47
 
@@ -101,18 +111,20 @@ class CalibrationParams:
 
     def to_array(self) -> np.ndarray:
         """Convert to array for optimization."""
-        return np.array([
-            self.drag_coefficient,
-            self.magnus_coefficient,
-            self.spin_decay_rate,
-            self.spin_transfer_ratio,
-            self.rpm_to_velocity_ratio,
-            self.velocity_scale,
-            self.velocity_offset
-        ])
+        return np.array(
+            [
+                self.drag_coefficient,
+                self.magnus_coefficient,
+                self.spin_decay_rate,
+                self.spin_transfer_ratio,
+                self.rpm_to_velocity_ratio,
+                self.velocity_scale,
+                self.velocity_offset,
+            ]
+        )
 
     @staticmethod
-    def from_array(arr: np.ndarray) -> 'CalibrationParams':
+    def from_array(arr: np.ndarray) -> CalibrationParams:
         return CalibrationParams(
             drag_coefficient=arr[0],
             magnus_coefficient=arr[1],
@@ -120,27 +132,27 @@ class CalibrationParams:
             spin_transfer_ratio=arr[3],
             rpm_to_velocity_ratio=arr[4],
             velocity_scale=arr[5],
-            velocity_offset=arr[6]
+            velocity_offset=arr[6],
         )
 
     @staticmethod
-    def get_bounds() -> List[Tuple[float, float]]:
+    def get_bounds() -> list[tuple[float, float]]:
         """Parameter bounds for optimization."""
         return [
-            (0.2, 0.8),    # drag_coefficient
-            (0.3, 2.0),    # magnus_coefficient
-            (0.1, 2.0),    # spin_decay_rate
-            (0.2, 0.8),    # spin_transfer_ratio
-            (0.5, 0.9),    # rpm_to_velocity_ratio
-            (0.8, 1.2),    # velocity_scale
-            (-2.0, 2.0),   # velocity_offset
+            (0.2, 0.8),  # drag_coefficient
+            (0.3, 2.0),  # magnus_coefficient
+            (0.1, 2.0),  # spin_decay_rate
+            (0.2, 0.8),  # spin_transfer_ratio
+            (0.5, 0.9),  # rpm_to_velocity_ratio
+            (0.8, 1.2),  # velocity_scale
+            (-2.0, 2.0),  # velocity_offset
         ]
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @staticmethod
-    def from_dict(d: dict) -> 'CalibrationParams':
+    def from_dict(d: dict) -> CalibrationParams:
         return CalibrationParams(**d)
 
 
@@ -154,14 +166,14 @@ class ShotPredictor:
         params: CalibrationParams,
         wheel_radius: float = 0.051,
         ball_radius: float = 0.075,  # 5.9" diameter / 2
-        ball_mass: float = 0.235
+        ball_mass: float = 0.235,
     ):
         self.params = params
         self.wheel_radius = wheel_radius
         self.ball_radius = ball_radius
         self.ball_mass = ball_mass
 
-    def predict_shot(self, data: ShotDataPoint) -> Tuple[float, float, float]:
+    def predict_shot(self, data: ShotDataPoint) -> tuple[float, float, float]:
         """
         Predict where a shot will land and how close it passes to the target point.
 
@@ -175,13 +187,12 @@ class ShotPredictor:
             radius=self.ball_radius,
             drag_coefficient=self.params.drag_coefficient,
             magnus_coefficient=self.params.magnus_coefficient,
-            spin_decay_rate=self.params.spin_decay_rate
+            spin_decay_rate=self.params.spin_decay_rate,
         )
 
         # Build flywheel config
         flywheel = FlywheelConfig(
-            wheel_radius=self.wheel_radius,
-            spin_transfer_ratio=self.params.spin_transfer_ratio
+            wheel_radius=self.wheel_radius, spin_transfer_ratio=self.params.spin_transfer_ratio
         )
 
         # Compute exit velocity from RPM
@@ -190,8 +201,9 @@ class ShotPredictor:
         base_exit_velocity = surface_speed * self.params.rpm_to_velocity_ratio
 
         # Apply calibration adjustments
-        exit_velocity = (base_exit_velocity * self.params.velocity_scale +
-                        self.params.velocity_offset)
+        exit_velocity = (
+            base_exit_velocity * self.params.velocity_scale + self.params.velocity_offset
+        )
 
         # If we have measured velocity, use it (overrides RPM calculation)
         if data.measured_exit_velocity is not None:
@@ -200,10 +212,7 @@ class ShotPredictor:
         # Launch position (shooting toward +X)
         launch_pos = np.array([0.0, 0.0, data.shooter_height])
 
-        # Target position
-        target_pos = np.array([data.distance_to_target, 0.0, data.target_height])
-
-        # Robot velocity
+        # Robot velocity (used for shoot-on-the-move calibration)
         robot_vel = np.array([data.robot_vx, data.robot_vy, 0.0])
 
         # Compute trajectory
@@ -218,7 +227,7 @@ class ShotPredictor:
             exit_velocity=exit_velocity,
             robot_velocity=robot_vel if np.linalg.norm(robot_vel) > 0.01 else None,
             projectile=projectile,
-            flywheel_config=flywheel
+            flywheel_config=flywheel,
         )
 
         # Convenience: always compute closest approach to the target point.
@@ -242,9 +251,7 @@ class ShotPredictor:
         vertical_error = 0.0
 
         if data.measurement_type in (MEASUREMENT_TARGET_HEIGHT, MEASUREMENT_TARGET_POINT):
-            crossings = trajectory.find_height_crossing(
-                data.target_height, descending_only=True
-            )
+            crossings = trajectory.find_height_crossing(data.target_height, descending_only=True)
 
             if not crossings:
                 apex_time, apex_pos = trajectory.apex
@@ -314,11 +321,11 @@ class Calibrator:
 
     def __init__(
         self,
-        shot_data: List[ShotDataPoint],
+        shot_data: list[ShotDataPoint],
         wheel_radius: float = 0.051,
         ball_radius: float = 0.075,  # 5.9" diameter / 2
         ball_mass: float = 0.235,
-        hit_tolerance_m: float = 0.15
+        hit_tolerance_m: float = 0.15,
     ):
         self.shot_data = shot_data
         self.wheel_radius = wheel_radius
@@ -333,21 +340,15 @@ class Calibrator:
         self.train_indices = indices[:split]
         self.test_indices = indices[split:]
 
-        self.best_params: Optional[CalibrationParams] = None
-        self.calibration_history: List[Tuple[float, CalibrationParams]] = []
+        self.best_params: CalibrationParams | None = None
+        self.calibration_history: list[tuple[float, CalibrationParams]] = []
 
-    def _compute_loss(
-        self,
-        param_array: np.ndarray,
-        data_indices: np.ndarray = None
-    ) -> float:
+    def _compute_loss(self, param_array: np.ndarray, data_indices: np.ndarray = None) -> float:
         """
         Compute loss (error) for given parameters.
         """
         params = CalibrationParams.from_array(param_array)
-        predictor = ShotPredictor(
-            params, self.wheel_radius, self.ball_radius, self.ball_mass
-        )
+        predictor = ShotPredictor(params, self.wheel_radius, self.ball_radius, self.ball_mass)
 
         if data_indices is None:
             data_indices = self.train_indices
@@ -373,7 +374,9 @@ class Calibrator:
                     if mtype == MEASUREMENT_TARGET_PLANE:
                         loss = (v_error - data.vertical_miss) ** 2
                     elif mtype == MEASUREMENT_TARGET_POINT:
-                        loss = (h_error - data.horizontal_miss) ** 2 + (v_error - data.vertical_miss) ** 2
+                        loss = (h_error - data.horizontal_miss) ** 2 + (
+                            v_error - data.vertical_miss
+                        ) ** 2
                     else:
                         # target_height or ground_impact
                         loss = (h_error - data.horizontal_miss) ** 2
@@ -381,8 +384,8 @@ class Calibrator:
                 total_loss += loss
                 valid_shots += 1
 
-            except Exception as e:
-                # Trajectory computation failed - large penalty
+            except Exception:
+                # Trajectory computation failed - large penalty.
                 total_loss += 100.0
                 valid_shots += 1
 
@@ -392,10 +395,7 @@ class Calibrator:
         return total_loss / valid_shots
 
     def calibrate(
-        self,
-        method: str = 'local',
-        initial_params: CalibrationParams = None,
-        verbose: bool = True
+        self, method: str = "local", initial_params: CalibrationParams = None, verbose: bool = True
     ) -> CalibrationParams:
         """
         Run calibration to find best physics parameters.
@@ -418,7 +418,7 @@ class Calibrator:
             print(f"Training on {len(self.train_indices)} shots")
             print(f"Testing on {len(self.test_indices)} shots")
 
-        if method == 'global':
+        if method == "global":
             result = differential_evolution(
                 self._compute_loss,
                 bounds,
@@ -426,15 +426,15 @@ class Calibrator:
                 tol=1e-4,
                 seed=42,
                 disp=verbose,
-                polish=True
+                polish=True,
             )
         else:
             result = minimize(
                 self._compute_loss,
                 initial_params.to_array(),
-                method='L-BFGS-B',
+                method="L-BFGS-B",
                 bounds=bounds,
-                options={'maxiter': 200, 'disp': verbose}
+                options={"maxiter": 200, "disp": verbose},
             )
 
         self.best_params = CalibrationParams.from_array(result.x)
@@ -444,9 +444,9 @@ class Calibrator:
         test_loss = self._compute_loss(result.x, self.test_indices)
 
         if verbose:
-            print("\n" + "="*50)
+            print("\n" + "=" * 50)
             print("CALIBRATION COMPLETE")
-            print("="*50)
+            print("=" * 50)
             print(f"Train RMSE: {np.sqrt(train_loss):.4f} m")
             print(f"Test RMSE:  {np.sqrt(test_loss):.4f} m")
             print("\nCalibrated Parameters:")
@@ -460,7 +460,7 @@ class Calibrator:
 
         return self.best_params
 
-    def validate(self, params: CalibrationParams = None) -> Dict:
+    def validate(self, params: CalibrationParams = None) -> dict:
         """
         Validate parameters against test data.
         Returns detailed error statistics.
@@ -468,9 +468,7 @@ class Calibrator:
         if params is None:
             params = self.best_params
 
-        predictor = ShotPredictor(
-            params, self.wheel_radius, self.ball_radius, self.ball_mass
-        )
+        predictor = ShotPredictor(params, self.wheel_radius, self.ball_radius, self.ball_mass)
 
         errors = []
         hit_checks = []
@@ -483,14 +481,16 @@ class Calibrator:
                 tol = data.target_tolerance_m
                 if tol is None:
                     tol = self.hit_tolerance_m
-                hit_checks.append({
-                    'miss_distance': miss_distance,
-                    'tolerance': tol,
-                    'within_tolerance': miss_distance <= tol,
-                    'distance': data.distance_to_target,
-                    'rpm': data.flywheel_rpm,
-                    'angle': data.hood_angle_degrees
-                })
+                hit_checks.append(
+                    {
+                        "miss_distance": miss_distance,
+                        "tolerance": tol,
+                        "within_tolerance": miss_distance <= tol,
+                        "distance": data.distance_to_target,
+                        "rpm": data.flywheel_rpm,
+                        "angle": data.hood_angle_degrees,
+                    }
+                )
                 continue
 
             mtype = getattr(data, "measurement_type", MEASUREMENT_TARGET_HEIGHT)
@@ -499,41 +499,53 @@ class Calibrator:
 
             error_h = None
             error_v = None
-            if mtype in (MEASUREMENT_TARGET_HEIGHT, MEASUREMENT_TARGET_POINT, MEASUREMENT_GROUND_IMPACT):
+            if mtype in (
+                MEASUREMENT_TARGET_HEIGHT,
+                MEASUREMENT_TARGET_POINT,
+                MEASUREMENT_GROUND_IMPACT,
+            ):
                 error_h = h_error - actual_h
             if mtype in (MEASUREMENT_TARGET_PLANE, MEASUREMENT_TARGET_POINT):
                 error_v = v_error - actual_v
 
-            errors.append({
-                'measurement_type': mtype,
-                'predicted_h': h_error,
-                'actual_h': actual_h,
-                'error_h': error_h,
-                'predicted_v': v_error,
-                'actual_v': actual_v,
-                'error_v': error_v,
-                'distance': data.distance_to_target,
-                'rpm': data.flywheel_rpm,
-                'angle': data.hood_angle_degrees
-            })
+            errors.append(
+                {
+                    "measurement_type": mtype,
+                    "predicted_h": h_error,
+                    "actual_h": actual_h,
+                    "error_h": error_h,
+                    "predicted_v": v_error,
+                    "actual_v": actual_v,
+                    "error_v": error_v,
+                    "distance": data.distance_to_target,
+                    "rpm": data.flywheel_rpm,
+                    "angle": data.hood_angle_degrees,
+                }
+            )
 
-        h_errors = [e['error_h'] for e in errors if e['error_h'] is not None]
-        v_errors = [e['error_v'] for e in errors if e['error_v'] is not None]
+        h_errors = [e["error_h"] for e in errors if e["error_h"] is not None]
+        v_errors = [e["error_v"] for e in errors if e["error_v"] is not None]
 
         return {
-            'rmse_horizontal': float(np.sqrt(np.mean(np.array(h_errors) ** 2))) if h_errors else float("nan"),
-            'rmse_vertical': float(np.sqrt(np.mean(np.array(v_errors) ** 2))) if v_errors else float("nan"),
-            'mean_h_error': float(np.mean(h_errors)) if h_errors else float("nan"),
-            'mean_v_error': float(np.mean(v_errors)) if v_errors else float("nan"),
-            'std_h_error': float(np.std(h_errors)) if h_errors else float("nan"),
-            'std_v_error': float(np.std(v_errors)) if v_errors else float("nan"),
-            'max_h_error': float(np.max(np.abs(h_errors))) if h_errors else float("nan"),
-            'max_v_error': float(np.max(np.abs(v_errors))) if v_errors else float("nan"),
-            'hit_within_tolerance_rate': (
-                float(np.mean([h['within_tolerance'] for h in hit_checks])) if hit_checks else float("nan")
+            "rmse_horizontal": float(np.sqrt(np.mean(np.array(h_errors) ** 2)))
+            if h_errors
+            else float("nan"),
+            "rmse_vertical": float(np.sqrt(np.mean(np.array(v_errors) ** 2)))
+            if v_errors
+            else float("nan"),
+            "mean_h_error": float(np.mean(h_errors)) if h_errors else float("nan"),
+            "mean_v_error": float(np.mean(v_errors)) if v_errors else float("nan"),
+            "std_h_error": float(np.std(h_errors)) if h_errors else float("nan"),
+            "std_v_error": float(np.std(v_errors)) if v_errors else float("nan"),
+            "max_h_error": float(np.max(np.abs(h_errors))) if h_errors else float("nan"),
+            "max_v_error": float(np.max(np.abs(v_errors))) if v_errors else float("nan"),
+            "hit_within_tolerance_rate": (
+                float(np.mean([h["within_tolerance"] for h in hit_checks]))
+                if hit_checks
+                else float("nan")
             ),
-            'hit_checks': hit_checks,
-            'detailed_errors': errors,
+            "hit_checks": hit_checks,
+            "detailed_errors": errors,
         }
 
     def plot_validation(self, params: CalibrationParams = None):
@@ -541,75 +553,100 @@ class Calibrator:
         Plot predicted vs actual errors.
         """
         validation = self.validate(params)
-        errors = validation['detailed_errors']
-        errors_h = [e for e in errors if e.get('error_h') is not None]
-        errors_v = [e for e in errors if e.get('error_v') is not None]
+        errors = validation["detailed_errors"]
+        errors_h = [e for e in errors if e.get("error_h") is not None]
 
         fig, axes = plt.subplots(2, 2, figsize=(12, 10))
 
         # Predicted vs Actual horizontal
         ax = axes[0, 0]
         if errors_h:
-            pred = [e['predicted_h'] for e in errors_h]
-            actual = [e['actual_h'] for e in errors_h]
+            pred = [e["predicted_h"] for e in errors_h]
+            actual = [e["actual_h"] for e in errors_h]
             ax.scatter(actual, pred, alpha=0.7)
             lims = [min(min(actual), min(pred)), max(max(actual), max(pred))]
-            ax.plot(lims, lims, 'r--', label='Perfect prediction')
-            ax.set_xlabel('Actual Horizontal Miss (m)')
-            ax.set_ylabel('Predicted Horizontal Miss (m)')
-            ax.set_title('Horizontal: Predicted vs Actual')
+            ax.plot(lims, lims, "r--", label="Perfect prediction")
+            ax.set_xlabel("Actual Horizontal Miss (m)")
+            ax.set_ylabel("Predicted Horizontal Miss (m)")
+            ax.set_title("Horizontal: Predicted vs Actual")
             ax.legend()
             ax.grid(True, alpha=0.3)
         else:
-            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
-                    ha='center', va='center', transform=ax.transAxes)
+            ax.text(
+                0.5,
+                0.5,
+                "No horizontal-miss data in test split",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
             ax.set_axis_off()
 
         # Error vs Distance
         ax = axes[0, 1]
         if errors_h:
-            distances = [e['distance'] for e in errors_h]
-            h_err = [e['error_h'] for e in errors_h]
+            distances = [e["distance"] for e in errors_h]
+            h_err = [e["error_h"] for e in errors_h]
             ax.scatter(distances, h_err, alpha=0.7)
-            ax.axhline(y=0, color='r', linestyle='--')
-            ax.set_xlabel('Distance to Target (m)')
-            ax.set_ylabel('Horizontal Error (m)')
-            ax.set_title('Horizontal Error vs Distance')
+            ax.axhline(y=0, color="r", linestyle="--")
+            ax.set_xlabel("Distance to Target (m)")
+            ax.set_ylabel("Horizontal Error (m)")
+            ax.set_title("Horizontal Error vs Distance")
             ax.grid(True, alpha=0.3)
         else:
-            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
-                    ha='center', va='center', transform=ax.transAxes)
+            ax.text(
+                0.5,
+                0.5,
+                "No horizontal-miss data in test split",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
             ax.set_axis_off()
 
         # Error vs RPM
         ax = axes[1, 0]
         if errors_h:
-            rpms = [e['rpm'] for e in errors_h]
-            h_err = [e['error_h'] for e in errors_h]
+            rpms = [e["rpm"] for e in errors_h]
+            h_err = [e["error_h"] for e in errors_h]
             ax.scatter(rpms, h_err, alpha=0.7)
-            ax.axhline(y=0, color='r', linestyle='--')
-            ax.set_xlabel('Flywheel RPM')
-            ax.set_ylabel('Horizontal Error (m)')
-            ax.set_title('Horizontal Error vs RPM')
+            ax.axhline(y=0, color="r", linestyle="--")
+            ax.set_xlabel("Flywheel RPM")
+            ax.set_ylabel("Horizontal Error (m)")
+            ax.set_title("Horizontal Error vs RPM")
             ax.grid(True, alpha=0.3)
         else:
-            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
-                    ha='center', va='center', transform=ax.transAxes)
+            ax.text(
+                0.5,
+                0.5,
+                "No horizontal-miss data in test split",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
             ax.set_axis_off()
 
         # Error distribution
         ax = axes[1, 1]
         if errors_h:
-            h_err = [e['error_h'] for e in errors_h]
-            ax.hist(h_err, bins=20, alpha=0.7, edgecolor='black')
-            ax.axvline(x=0, color='r', linestyle='--')
-            ax.set_xlabel('Horizontal Error (m)')
-            ax.set_ylabel('Count')
-            ax.set_title(f'Horizontal Error Distribution (RMSE: {validation["rmse_horizontal"]:.4f}m)')
+            h_err = [e["error_h"] for e in errors_h]
+            ax.hist(h_err, bins=20, alpha=0.7, edgecolor="black")
+            ax.axvline(x=0, color="r", linestyle="--")
+            ax.set_xlabel("Horizontal Error (m)")
+            ax.set_ylabel("Count")
+            ax.set_title(
+                f"Horizontal Error Distribution (RMSE: {validation['rmse_horizontal']:.4f}m)"
+            )
             ax.grid(True, alpha=0.3)
         else:
-            ax.text(0.5, 0.5, "No horizontal-miss data in test split",
-                    ha='center', va='center', transform=ax.transAxes)
+            ax.text(
+                0.5,
+                0.5,
+                "No horizontal-miss data in test split",
+                ha="center",
+                va="center",
+                transform=ax.transAxes,
+            )
             ax.set_axis_off()
 
         plt.tight_layout()
@@ -620,7 +657,8 @@ class Calibrator:
 # Data Collection Helpers
 # ============================================================================
 
-def create_sample_calibration_data() -> List[ShotDataPoint]:
+
+def create_sample_calibration_data() -> list[ShotDataPoint]:
     """
     Generate sample calibration data for testing.
     In practice, you'd collect this from real robot testing.
@@ -635,44 +673,46 @@ def create_sample_calibration_data() -> List[ShotDataPoint]:
                 # This is placeholder - real data comes from testing
                 hit = np.random.random() > 0.3
 
-                data.append(ShotDataPoint(
-                    distance_to_target=distance,
-                    hood_angle_degrees=angle,
-                    flywheel_rpm=rpm,
-                    shooter_height=0.5,
-                    target_height=2.0,
-                    hit_target=hit,
-                    horizontal_miss=0.0 if hit else np.random.normal(0, 0.3),
-                    vertical_miss=0.0
-                ))
+                data.append(
+                    ShotDataPoint(
+                        distance_to_target=distance,
+                        hood_angle_degrees=angle,
+                        flywheel_rpm=rpm,
+                        shooter_height=0.5,
+                        target_height=2.0,
+                        hit_target=hit,
+                        horizontal_miss=0.0 if hit else np.random.normal(0, 0.3),
+                        vertical_miss=0.0,
+                    )
+                )
 
     return data
 
 
-def save_calibration_data(data: List[ShotDataPoint], filename: str):
+def save_calibration_data(data: list[ShotDataPoint], filename: str):
     """Save shot data to JSON file."""
-    with open(filename, 'w') as f:
+    with open(filename, "w") as f:
         json.dump([d.to_dict() for d in data], f, indent=2)
     print(f"Saved {len(data)} shots to {filename}")
 
 
-def load_calibration_data(filename: str) -> List[ShotDataPoint]:
+def load_calibration_data(filename: str) -> list[ShotDataPoint]:
     """Load shot data from JSON file."""
-    with open(filename, 'r') as f:
+    with open(filename) as f:
         data = json.load(f)
     return [ShotDataPoint.from_dict(d) for d in data]
 
 
 def save_calibration_params(params: CalibrationParams, filename: str):
     """Save calibrated parameters to JSON."""
-    with open(filename, 'w') as f:
+    with open(filename, "w") as f:
         json.dump(params.to_dict(), f, indent=2)
     print(f"Saved calibration parameters to {filename}")
 
 
 def load_calibration_params(filename: str) -> CalibrationParams:
     """Load calibrated parameters from JSON."""
-    with open(filename, 'r') as f:
+    with open(filename) as f:
         data = json.load(f)
     return CalibrationParams.from_dict(data)
 
@@ -683,7 +723,7 @@ def load_calibration_params(filename: str) -> CalibrationParams:
 
 if __name__ == "__main__":
     print("Calibration Module Demo")
-    print("="*50)
+    print("=" * 50)
 
     # Generate sample data (replace with real data)
     print("\nGenerating sample calibration data...")
@@ -693,7 +733,7 @@ if __name__ == "__main__":
     # Run calibration
     print("\nRunning calibration...")
     calibrator = Calibrator(sample_data)
-    best_params = calibrator.calibrate(method='local', verbose=True)
+    best_params = calibrator.calibrate(method="local", verbose=True)
 
     # Validate
     print("\nValidation Results:")

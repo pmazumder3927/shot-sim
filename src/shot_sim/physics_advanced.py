@@ -7,13 +7,13 @@ Models realistic flywheel shooter behavior including:
 - Flywheel-to-ball spin transfer
 """
 
+from dataclasses import dataclass
+from enum import Enum
+from typing import Optional
+
 import numpy as np
-from dataclasses import dataclass, field
-from typing import Optional, Tuple, List, Callable
 from scipy.integrate import solve_ivp
 from scipy.optimize import brentq
-from enum import Enum
-
 
 # Physical constants
 GRAVITY = 9.81  # m/s^2
@@ -23,6 +23,7 @@ AIR_VISCOSITY = 1.81e-5  # Pa·s (dynamic viscosity)
 
 class SpinAxis(Enum):
     """Spin axis orientation."""
+
     BACKSPIN = "backspin"  # Typical flywheel - spin axis horizontal, perpendicular to velocity
     TOPSPIN = "topspin"
     SIDESPIN_LEFT = "sidespin_left"
@@ -35,6 +36,7 @@ class FlywheelConfig:
     Configuration for flywheel shooter mechanics.
     Used to compute ball spin from flywheel state.
     """
+
     # Flywheel geometry
     wheel_radius: float = 0.051  # m (2 inch radius wheel)
     wheel_count: int = 2  # number of flywheels contacting ball
@@ -49,10 +51,7 @@ class FlywheelConfig:
     compression_factor: float = 1.0
 
     def compute_ball_spin(
-        self,
-        flywheel_rpm: float,
-        ball_radius: float,
-        exit_velocity: float
+        self, flywheel_rpm: float, ball_radius: float, exit_velocity: float
     ) -> float:
         """
         Compute ball angular velocity (rad/s) from flywheel RPM.
@@ -102,6 +101,7 @@ class AdvancedProjectileParams:
     """
     Extended projectile parameters including spin physics.
     """
+
     # Basic properties - 2026 game piece: 5.9" diameter ball
     mass: float = 0.235  # kg (adjust when actual mass is known)
     radius: float = 0.075  # m (5.9" diameter / 2 = 2.95" = 0.075m)
@@ -124,12 +124,12 @@ class AdvancedProjectileParams:
 
     @property
     def cross_sectional_area(self) -> float:
-        return np.pi * self.radius ** 2
+        return np.pi * self.radius**2
 
     @property
     def moment_of_inertia(self) -> float:
         """Moment of inertia for solid sphere."""
-        return (2/5) * self.mass * self.radius ** 2
+        return (2 / 5) * self.mass * self.radius**2
 
     def get_drag_coefficient(self, velocity: float) -> float:
         """
@@ -145,7 +145,7 @@ class AdvancedProjectileParams:
         if Re < 1:
             return 24 / max(Re, 0.1)
         elif Re < 1000:
-            return 24/Re + 6/(1 + np.sqrt(Re)) + 0.4
+            return 24 / Re + 6 / (1 + np.sqrt(Re)) + 0.4
         elif Re < 200000:
             return 0.44
         else:
@@ -170,10 +170,11 @@ class AdvancedProjectileParams:
 @dataclass
 class SpinState:
     """Tracks spin state during flight."""
+
     omega: float  # Angular velocity magnitude (rad/s)
     axis: np.ndarray  # Spin axis unit vector
 
-    def decayed(self, dt: float, decay_rate: float) -> 'SpinState':
+    def decayed(self, dt: float, decay_rate: float) -> "SpinState":
         """Return new spin state after decay."""
         new_omega = self.omega * np.exp(-decay_rate * dt)
         return SpinState(new_omega, self.axis.copy())
@@ -196,7 +197,7 @@ class AdvancedTrajectory:
         spin_axis: np.ndarray = None,  # defaults to horizontal backspin
         projectile: AdvancedProjectileParams = None,
         dt: float = 0.001,
-        max_time: float = 5.0
+        max_time: float = 5.0,
     ):
         self.launch_position = np.array(launch_position, dtype=float)
         self.launch_velocity = np.array(launch_velocity, dtype=float)
@@ -222,11 +223,11 @@ class AdvancedTrajectory:
         self.max_time = max_time
 
         # Results storage
-        self._times: List[float] = []
-        self._positions: List[np.ndarray] = []
-        self._velocities: List[np.ndarray] = []
-        self._spins: List[float] = []
-        self._ground_impact: Optional[Tuple[float, np.ndarray, np.ndarray, float]] = None
+        self._times: list[float] = []
+        self._positions: list[np.ndarray] = []
+        self._velocities: list[np.ndarray] = []
+        self._spins: list[float] = []
+        self._ground_impact: Optional[tuple[float, np.ndarray, np.ndarray, float]] = None
 
         self._compute_trajectory()
 
@@ -235,7 +236,7 @@ class AdvancedTrajectory:
         Compute derivatives for ODE solver.
         State: [x, y, z, vx, vy, vz, omega]
         """
-        pos = state[:3]
+        state[:3]
         vel = state[3:6]
         omega = state[6]  # Current spin rate
 
@@ -249,8 +250,9 @@ class AdvancedTrajectory:
 
             # === DRAG FORCE ===
             Cd = self.projectile.get_drag_coefficient(speed)
-            drag_magnitude = (0.5 * AIR_DENSITY * Cd *
-                            self.projectile.cross_sectional_area * speed**2)
+            drag_magnitude = (
+                0.5 * AIR_DENSITY * Cd * self.projectile.cross_sectional_area * speed**2
+            )
             drag_accel = -drag_magnitude / self.projectile.mass * vel_unit
             accel += drag_accel
 
@@ -270,8 +272,9 @@ class AdvancedTrajectory:
                 if magnus_dir_norm > 0.01:
                     magnus_direction = magnus_direction / magnus_dir_norm
 
-                    magnus_magnitude = (0.5 * AIR_DENSITY * C_L *
-                                       self.projectile.cross_sectional_area * speed**2)
+                    magnus_magnitude = (
+                        0.5 * AIR_DENSITY * C_L * self.projectile.cross_sectional_area * speed**2
+                    )
                     magnus_accel = magnus_magnitude / self.projectile.mass * magnus_direction
                     accel += magnus_accel
 
@@ -289,11 +292,9 @@ class AdvancedTrajectory:
 
     def _compute_trajectory(self):
         """Integrate equations of motion."""
-        initial_state = np.concatenate([
-            self.launch_position,
-            self.launch_velocity,
-            [self.initial_spin]
-        ])
+        initial_state = np.concatenate(
+            [self.launch_position, self.launch_velocity, [self.initial_spin]]
+        )
 
         t_eval = np.arange(0, self.max_time, self.dt)
 
@@ -301,10 +302,10 @@ class AdvancedTrajectory:
             self._derivatives,
             (0, self.max_time),
             initial_state,
-            method='RK45',
+            method="RK45",
             t_eval=t_eval,
             events=self._hit_ground,
-            dense_output=True
+            dense_output=True,
         )
 
         self._times = solution.t.tolist()
@@ -341,7 +342,7 @@ class AdvancedTrajectory:
         return self._times[-1] if self._times else 0.0
 
     @property
-    def ground_impact(self) -> Optional[Tuple[float, np.ndarray, np.ndarray, float]]:
+    def ground_impact(self) -> Optional[tuple[float, np.ndarray, np.ndarray, float]]:
         """
         Returns exact first ground impact as (time, position, velocity, spin),
         or None if the trajectory did not hit the ground within max_time.
@@ -352,13 +353,13 @@ class AdvancedTrajectory:
         return float(t), pos.copy(), vel.copy(), float(spin)
 
     @property
-    def apex(self) -> Tuple[float, np.ndarray]:
+    def apex(self) -> tuple[float, np.ndarray]:
         """Returns (time, position) of highest point."""
         max_z_idx = np.argmax([p[2] for p in self._positions])
         return self._times[max_z_idx], self._positions[max_z_idx].copy()
 
     @property
-    def points(self) -> List[Tuple[float, np.ndarray, np.ndarray, float]]:
+    def points(self) -> list[tuple[float, np.ndarray, np.ndarray, float]]:
         """Returns list of (time, position, velocity, spin) tuples."""
         return list(zip(self._times, self._positions, self._velocities, self._spins))
 
@@ -367,7 +368,7 @@ class AdvancedTrajectory:
             return None
         return self._solution.sol(t)[:3]
 
-    def state_at_time(self, t: float) -> Optional[Tuple[np.ndarray, np.ndarray, float]]:
+    def state_at_time(self, t: float) -> Optional[tuple[np.ndarray, np.ndarray, float]]:
         """Returns (position, velocity, spin) at time t."""
         if t < 0 or t > self.duration:
             return None
@@ -375,10 +376,8 @@ class AdvancedTrajectory:
         return state[:3], state[3:6], state[6]
 
     def find_height_crossing(
-        self,
-        target_z: float,
-        descending_only: bool = True
-    ) -> List[Tuple[float, np.ndarray, np.ndarray]]:
+        self, target_z: float, descending_only: bool = True
+    ) -> list[tuple[float, np.ndarray, np.ndarray]]:
         """
         Find crossings at target height.
         Returns list of (time, position, velocity) tuples.
@@ -386,11 +385,11 @@ class AdvancedTrajectory:
         crossings = []
 
         for i in range(1, len(self._times)):
-            z_prev = self._positions[i-1][2]
+            z_prev = self._positions[i - 1][2]
             z_curr = self._positions[i][2]
 
             if (z_prev - target_z) * (z_curr - target_z) < 0:
-                t_prev = self._times[i-1]
+                t_prev = self._times[i - 1]
                 t_curr = self._times[i]
 
                 def height_diff(t):
@@ -417,8 +416,8 @@ def compare_trajectories_drag_vs_magnus(
     launch_pos: np.ndarray,
     launch_vel: np.ndarray,
     spin_rpm: float,
-    ball_radius: float = 0.075  # 5.9" diameter / 2
-) -> Tuple[AdvancedTrajectory, AdvancedTrajectory]:
+    ball_radius: float = 0.075,  # 5.9" diameter / 2
+) -> tuple[AdvancedTrajectory, AdvancedTrajectory]:
     """
     Compare trajectory with drag only vs drag + Magnus.
     Useful for understanding Magnus contribution.
@@ -427,16 +426,12 @@ def compare_trajectories_drag_vs_magnus(
 
     # Drag only (zero spin)
     traj_drag = AdvancedTrajectory(
-        launch_pos, launch_vel,
-        initial_spin=0,
-        projectile=AdvancedProjectileParams()
+        launch_pos, launch_vel, initial_spin=0, projectile=AdvancedProjectileParams()
     )
 
     # Drag + Magnus
     traj_magnus = AdvancedTrajectory(
-        launch_pos, launch_vel,
-        initial_spin=spin_rad_s,
-        projectile=AdvancedProjectileParams()
+        launch_pos, launch_vel, initial_spin=spin_rad_s, projectile=AdvancedProjectileParams()
     )
 
     return traj_drag, traj_magnus
@@ -446,11 +441,12 @@ def compare_trajectories_drag_vs_magnus(
 # Utility functions for common FRC scenarios
 # ============================================================================
 
+
 def estimate_flywheel_spin(
     flywheel_rpm: float,
     ball_radius: float = 0.075,  # 5.9" diameter / 2
     wheel_radius: float = 0.051,
-    transfer_efficiency: float = 0.4
+    transfer_efficiency: float = 0.4,
 ) -> float:
     """
     Quick estimate of ball spin from flywheel RPM.
@@ -473,7 +469,7 @@ def compute_trajectory_with_flywheel(
     exit_velocity: float,  # m/s
     robot_velocity: np.ndarray = None,
     projectile: AdvancedProjectileParams = None,
-    flywheel_config: FlywheelConfig = None
+    flywheel_config: FlywheelConfig = None,
 ) -> AdvancedTrajectory:
     """
     Compute trajectory given shooter parameters.
@@ -495,13 +491,8 @@ def compute_trajectory_with_flywheel(
         launch_vel += np.array(robot_velocity)
 
     # Compute ball spin from flywheel
-    ball_spin = flywheel_config.compute_ball_spin(
-        flywheel_rpm, projectile.radius, exit_velocity
-    )
+    ball_spin = flywheel_config.compute_ball_spin(flywheel_rpm, projectile.radius, exit_velocity)
 
     return AdvancedTrajectory(
-        launch_position,
-        launch_vel,
-        initial_spin=ball_spin,
-        projectile=projectile
+        launch_position, launch_vel, initial_spin=ball_spin, projectile=projectile
     )

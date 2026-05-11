@@ -1,0 +1,40 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shot-sim"
+version = "0.1.0"
+description = "Trajectory solver and correction-table generator for FRC dual-turret robots."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { file = "LICENSE" }
+authors = [{ name = "Pramit Mazumder" }]
+dependencies = [
+    "numpy>=1.21",
+    "scipy>=1.7",
+    "matplotlib>=3.4",
+]
+
+[project.scripts]
+shot-sim-calibrate = "shot_sim.cli:main"
+shot-sim-visualize = "shot_sim.visualizer:main"
+shot-sim-interactive = "shot_sim.interactive:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+ignore = [
+    "E501",   # line length is handled by formatter
+    "B008",   # function-call default args are fine here (numpy arrays etc.)
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Backend selection has to run before pyplot is imported.
+"src/shot_sim/interactive.py" = ["E402"]

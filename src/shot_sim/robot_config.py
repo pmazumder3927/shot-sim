@@ -7,10 +7,10 @@ calibration recorder can generate a complete sweep automatically.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, asdict
-from pathlib import Path
-from typing import Any, Dict, Optional, Union
 import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any
 
 
 @dataclass
@@ -55,11 +55,11 @@ class RobotCalibrationConfig:
     limits: ShooterLimits = field(default_factory=ShooterLimits)
     sweep: CalibrationSweep = field(default_factory=CalibrationSweep)
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @staticmethod
-    def from_dict(d: Dict[str, Any]) -> "RobotCalibrationConfig":
+    def from_dict(d: dict[str, Any]) -> RobotCalibrationConfig:
         limits = ShooterLimits(**d.get("limits", {}))
         sweep = CalibrationSweep(**d.get("sweep", {}))
         return RobotCalibrationConfig(
@@ -73,21 +73,21 @@ class RobotCalibrationConfig:
         )
 
     @staticmethod
-    def load(path: Union[str, Path] = "robot_config.json") -> "RobotCalibrationConfig":
+    def load(path: str | Path = "robot_config.json") -> RobotCalibrationConfig:
         p = Path(path)
         with p.open("r") as f:
             data = json.load(f)
         return RobotCalibrationConfig.from_dict(data)
 
-    def save(self, path: Union[str, Path] = "robot_config.json") -> None:
+    def save(self, path: str | Path = "robot_config.json") -> None:
         p = Path(path)
         with p.open("w") as f:
             json.dump(self.to_dict(), f, indent=2)
 
 
 def load_robot_config_optional(
-    path: Union[str, Path] = "robot_config.json",
-) -> tuple[RobotCalibrationConfig, Optional[Path]]:
+    path: str | Path = "robot_config.json",
+) -> tuple[RobotCalibrationConfig, Path | None]:
     """
     Load `robot_config.json` if it exists; otherwise return defaults.
 
@@ -98,4 +98,3 @@ def load_robot_config_optional(
     if p.exists():
         return RobotCalibrationConfig.load(p), p
     return RobotCalibrationConfig(), None
-

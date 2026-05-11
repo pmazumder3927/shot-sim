@@ -1,16 +1,17 @@
-#!/usr/bin/env python3
-"""
-Calibration CLI for shot-sim.
+"""Calibration CLI for shot-sim.
 
-Main commands:
-  - Record calibration data (guided sweep by default)
-  - Fit physics parameters to recorded data
+Two main commands:
+
+* ``--record-data <file.json>`` - interactive recorder, defaults to a
+  guided sweep over the configured distance / angle grid.
+* ``--calibrate <file.json>`` - fit physics parameters to a recorded
+  data file and write ``calibrated_params.json``.
 
 Files:
-  - robot_config.json (optional, ignored by git): robot limits + sweep ranges
-  - robot_config.example.json: starter template to copy
-  - shot_data.json (ignored by git): recorded shots for calibration
-  - calibrated_params.json: output of calibration fit
+  - ``robot_config.json``    (optional, gitignored): robot limits + sweep ranges
+  - ``robot_config.example.json``: starter template to copy
+  - ``shot_data.json``       (gitignored): recorded shots for calibration
+  - ``calibrated_params.json``: output of the calibration fit
 """
 
 from __future__ import annotations
@@ -22,20 +23,19 @@ from pathlib import Path
 
 import numpy as np
 
-from calibration import (
-    Calibrator,
+from .calibration import (
+    MEASUREMENT_GROUND_IMPACT,
+    MEASUREMENT_TARGET_PLANE,
+    MEASUREMENT_TARGET_POINT,
     CalibrationParams,
+    Calibrator,
     ShotDataPoint,
     load_calibration_data,
     load_calibration_params,
     save_calibration_data,
     save_calibration_params,
-    MEASUREMENT_GROUND_IMPACT,
-    MEASUREMENT_TARGET_PLANE,
-    MEASUREMENT_TARGET_POINT,
 )
-from robot_config import RobotCalibrationConfig, load_robot_config_optional
-
+from .robot_config import RobotCalibrationConfig, load_robot_config_optional
 
 INCHES_TO_METERS = 0.0254
 DEFAULT_TARGET_HEIGHT_M = 72 * INCHES_TO_METERS
@@ -74,7 +74,7 @@ def _parse_length_to_meters(value: str) -> float:
         "cm": 0.01,
         "m": 1.0,
         "in": INCHES_TO_METERS,
-        "\"": INCHES_TO_METERS,
+        '"': INCHES_TO_METERS,
         "ft": 0.3048,
         "'": 0.3048,
     }
@@ -177,12 +177,14 @@ def _build_guided_ground_sweep_plan(
 
             rpm_clamped = float(np.clip(rpm_unclamped, limits.min_rpm, limits.max_rpm))
             rpm_clamped = float(np.round(rpm_clamped / 10.0) * 10.0)
-            plan.append(SweepSetting(
-                distance_m=distance_m,
-                hood_deg=hood_deg,
-                rpm=rpm_clamped,
-                rpm_unclamped=float(rpm_unclamped),
-            ))
+            plan.append(
+                SweepSetting(
+                    distance_m=distance_m,
+                    hood_deg=hood_deg,
+                    rpm=rpm_clamped,
+                    rpm_unclamped=float(rpm_unclamped),
+                )
+            )
 
     return plan, failed
 
@@ -237,7 +239,9 @@ def run_calibration(data_file: str, method: str) -> None:
     if not np.isnan(validation.get("rmse_vertical", float("nan"))):
         print(f"  Vertical RMSE:   {validation['rmse_vertical']:.4f} m")
     if not np.isnan(validation.get("hit_within_tolerance_rate", float("nan"))):
-        print(f"  Hit-within-tolerance rate: {100.0 * validation['hit_within_tolerance_rate']:.1f}%")
+        print(
+            f"  Hit-within-tolerance rate: {100.0 * validation['hit_within_tolerance_rate']:.1f}%"
+        )
 
 
 def run_record_data(data_file: str) -> None:
@@ -305,8 +309,10 @@ def _run_record_data_guided_sweep(
 
     angles_used = sorted({s.hood_deg for s in plan})
     print("\nGuided sweep (ground mark):")
-    print(f"  Distances: {robot_cfg.sweep.distance_min_m:.2f}m → {robot_cfg.sweep.distance_max_m:.2f}m "
-          f"(step {robot_cfg.sweep.distance_step_m:.2f}m)")
+    print(
+        f"  Distances: {robot_cfg.sweep.distance_min_m:.2f}m → {robot_cfg.sweep.distance_max_m:.2f}m "
+        f"(step {robot_cfg.sweep.distance_step_m:.2f}m)"
+    )
     print(f"  Angles: {', '.join(str(a) for a in angles_used)} (deg)")
     print(f"  Shots per setting: {shots_per_setting}")
     print(f"  Progress: {already}/{total_shots_needed} shots recorded toward this sweep")
@@ -317,7 +323,9 @@ def _run_record_data_guided_sweep(
     if start in ("q", "quit", "exit"):
         return
 
-    auto_adjust = (input("Auto-adjust RPM within each setting based on miss? [Y/n] (Y): ").strip() or "y").lower()
+    auto_adjust = (
+        input("Auto-adjust RPM within each setting based on miss? [Y/n] (Y): ").strip() or "y"
+    ).lower()
     auto_adjust = auto_adjust not in ("n", "no", "0", "false", "f")
 
     def save() -> None:
@@ -345,14 +353,22 @@ def _run_record_data_guided_sweep(
             continue
 
         if last_distance is None or abs(distance_m - last_distance) > 1e-9:
-            print(f"\n--- Move robot to {distance_m:.2f}m and place a tape mark at that distance ---")
+            print(
+                f"\n--- Move robot to {distance_m:.2f}m and place a tape mark at that distance ---"
+            )
             last_distance = distance_m
 
-        print(f"\n[{idx}/{total_settings}] Hood {hood_deg:.1f}° | need {remaining}/{shots_per_setting} shots")
+        print(
+            f"\n[{idx}/{total_settings}] Hood {hood_deg:.1f}° | need {remaining}/{shots_per_setting} shots"
+        )
         if setting.rpm_unclamped < robot_cfg.limits.min_rpm - 1e-6:
-            print(f"Suggested RPM: {suggested_rpm:.0f} (clamped up from {setting.rpm_unclamped:.0f})")
+            print(
+                f"Suggested RPM: {suggested_rpm:.0f} (clamped up from {setting.rpm_unclamped:.0f})"
+            )
         elif setting.rpm_unclamped > robot_cfg.limits.max_rpm + 1e-6:
-            print(f"Suggested RPM: {suggested_rpm:.0f} (clamped down from {setting.rpm_unclamped:.0f})")
+            print(
+                f"Suggested RPM: {suggested_rpm:.0f} (clamped down from {setting.rpm_unclamped:.0f})"
+            )
         else:
             print(f"Suggested RPM: {suggested_rpm:.0f}")
 
@@ -372,7 +388,9 @@ def _run_record_data_guided_sweep(
 
         shot_i = 1
         while shot_i <= remaining:
-            raw_miss = input(f"  Shot {shot_i}/{remaining} miss (+long, -short) (e.g. -6in, +0.25m): ").strip()
+            raw_miss = input(
+                f"  Shot {shot_i}/{remaining} miss (+long, -short) (e.g. -6in, +0.25m): "
+            ).strip()
             cmd = raw_miss.lower()
             if cmd in ("q", "quit", "exit"):
                 return
@@ -388,7 +406,9 @@ def _run_record_data_guided_sweep(
                             round(float(removed.distance_to_target), 3),
                             round(float(removed.hood_angle_degrees), 3),
                         )
-                        existing_counts[removed_key] = max(0, existing_counts.get(removed_key, 1) - 1)
+                        existing_counts[removed_key] = max(
+                            0, existing_counts.get(removed_key, 1) - 1
+                        )
                         if removed_key == key and shot_i > 1:
                             shot_i -= 1
                 else:
@@ -404,17 +424,19 @@ def _run_record_data_guided_sweep(
                 print(e)
                 continue
 
-            shots.append(ShotDataPoint(
-                distance_to_target=float(distance_m),
-                hood_angle_degrees=float(hood_deg),
-                flywheel_rpm=float(rpm),
-                shooter_height=float(robot_cfg.shooter_height_m),
-                target_height=0.0,
-                hit_target=False,
-                horizontal_miss=float(horizontal_miss),
-                vertical_miss=0.0,
-                measurement_type=MEASUREMENT_GROUND_IMPACT,
-            ))
+            shots.append(
+                ShotDataPoint(
+                    distance_to_target=float(distance_m),
+                    hood_angle_degrees=float(hood_deg),
+                    flywheel_rpm=float(rpm),
+                    shooter_height=float(robot_cfg.shooter_height_m),
+                    target_height=0.0,
+                    hit_target=False,
+                    horizontal_miss=float(horizontal_miss),
+                    vertical_miss=0.0,
+                    measurement_type=MEASUREMENT_GROUND_IMPACT,
+                )
+            )
             save()
             existing_counts[key] = existing_counts.get(key, 0) + 1
             print(f"  Saved shot #{len(shots)}")
@@ -423,7 +445,9 @@ def _run_record_data_guided_sweep(
                 actual = float(distance_m + horizontal_miss)
                 if actual > 0.25:
                     rpm_next = float(rpm * np.sqrt(max(distance_m / actual, 0.05)))
-                    rpm_next = float(np.clip(rpm_next, robot_cfg.limits.min_rpm, robot_cfg.limits.max_rpm))
+                    rpm_next = float(
+                        np.clip(rpm_next, robot_cfg.limits.min_rpm, robot_cfg.limits.max_rpm)
+                    )
                     rpm_next = float(np.round(rpm_next / 10.0) * 10.0)
                     if abs(rpm_next - rpm) >= 10.0:
                         print(f"  Next RPM suggestion: {rpm_next:.0f}")
@@ -534,7 +558,9 @@ def _run_record_data_manual(
                 continue
         elif mode == "2":
             measurement_type = MEASUREMENT_TARGET_PLANE
-            raw_v = input("Vertical miss at target plane (+high, -low). Examples: +8in, -0.10m [0]: ").strip()
+            raw_v = input(
+                "Vertical miss at target plane (+high, -low). Examples: +8in, -0.10m [0]: "
+            ).strip()
             try:
                 vertical_miss = _parse_length_to_meters(raw_v) if raw_v else 0.0
             except ValueError as e:
@@ -554,18 +580,20 @@ def _run_record_data_manual(
                     print(e)
                     continue
 
-        shots.append(ShotDataPoint(
-            distance_to_target=float(distance),
-            hood_angle_degrees=float(angle),
-            flywheel_rpm=float(rpm),
-            shooter_height=float(shooter_height),
-            target_height=float(target_height),
-            hit_target=bool(hit_target),
-            horizontal_miss=float(horizontal_miss),
-            vertical_miss=float(vertical_miss),
-            measurement_type=measurement_type,
-            target_tolerance_m=hit_tolerance_m if hit_target else None,
-        ))
+        shots.append(
+            ShotDataPoint(
+                distance_to_target=float(distance),
+                hood_angle_degrees=float(angle),
+                flywheel_rpm=float(rpm),
+                shooter_height=float(shooter_height),
+                target_height=float(target_height),
+                hit_target=bool(hit_target),
+                horizontal_miss=float(horizontal_miss),
+                vertical_miss=float(vertical_miss),
+                measurement_type=measurement_type,
+                target_tolerance_m=hit_tolerance_m if hit_target else None,
+            )
+        )
         save()
         print(f"Saved shot #{len(shots)}")
 
@@ -577,10 +605,21 @@ def _run_record_data_manual(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="shot-sim calibration CLI")
-    parser.add_argument("--init-robot-config", action="store_true", help="Create robot_config.json from example")
-    parser.add_argument("--force", action="store_true", help="Overwrite when used with --init-robot-config")
-    parser.add_argument("--record-data", type=str, metavar="DATA_FILE", help="Record calibration shots to JSON")
-    parser.add_argument("--calibrate", type=str, metavar="DATA_FILE", help="Fit parameters from a shot data JSON file")
+    parser.add_argument(
+        "--init-robot-config", action="store_true", help="Create robot_config.json from example"
+    )
+    parser.add_argument(
+        "--force", action="store_true", help="Overwrite when used with --init-robot-config"
+    )
+    parser.add_argument(
+        "--record-data", type=str, metavar="DATA_FILE", help="Record calibration shots to JSON"
+    )
+    parser.add_argument(
+        "--calibrate",
+        type=str,
+        metavar="DATA_FILE",
+        help="Fit parameters from a shot data JSON file",
+    )
     parser.add_argument(
         "--method",
         choices=["local", "global"],
