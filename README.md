@@ -1,12 +1,24 @@
 # shot-sim
 
-A trajectory solver for FRC robots with two flywheel shooters. **A
-closed-form projectile-motion solver is refined by a small lookup
-table of drag/Magnus corrections precomputed by a full physics
-simulation** — fast enough to run on a roboRIO, accurate enough to
-trust at competition distances.
-
 ![Interactive visualizer](docs/img/interactive_visualizer.png)
+
+a shot solver for frc robots with two flywheel turrets: simple trig on the robot, the real physics done ahead of time on a laptop.
+
+- **closed-form solver, small enough to port to the robot**, nudged by a 31-entry lookup table instead of an on-board physics sim
+- **the table comes from a full drag + Magnus simulation** run offline and saved to `corrections.json`, or rendered as a Java array with `to_java()` for the robot code
+- **drive it around**: a WASD visualizer shows both turrets tracking the target while you move, and a calibration CLI fits the physics to shots you have actually measured
+
+## Quick start
+
+```bash
+pip install -e .
+python scripts/visualize.py     # generate corrections.json + static plots
+python scripts/interactive.py   # drive a robot around with WASD
+```
+
+The first script writes `corrections.json` (the deploy artifact) and
+three diagnostic PNGs (see [below](#what-you-get)). Putting it on a real
+robot: [`docs/tuning.md`](docs/tuning.md).
 
 ## Why this exists
 
@@ -52,17 +64,6 @@ corrections live in a `corrections.json` blob it just reads at startup.
 │  ShotSolver          →  Real-time shot parameters               │
 └─────────────────────────────────────────────────────────────────┘
 ```
-
-## Quick start
-
-```bash
-pip install -e .
-python scripts/visualize.py     # generate corrections.json + static plots
-python scripts/interactive.py   # drive a robot around with WASD
-```
-
-The first command writes `corrections.json` — the deploy artifact —
-and three diagnostic PNGs (see [below](#what-you-get)).
 
 ## What you get
 
